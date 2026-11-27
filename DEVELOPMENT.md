@@ -49,3 +49,15 @@ The helper starts the vanilla, locally recompiled executable with the baseline s
 First boot log: `work/logs/monado-next-20261127-105756-023.log` under the run directory.
 
 For an RTX setup with DLSS Super Resolution, run the same setup command without `--no-streamline`. Confirm the Vulkan log contains `written by the DLSS stage` after launch.
+
+## Launcher and milestone work
+
+- Built the Windows x64 launcher with an original icon and Danekon credit. Verified all six pages against a QA installation. Graphics choices display plain-language labels and explain the selected option. Advanced options are collapsed by default.
+- The clean setup in `D:\Monado Next Work\monado-clean-setup` extracted, lifted and linked the supplied NUP in about 3 minutes 33 seconds with eight compiler jobs and a warm toolchain. It booted to the title screen. The graphical launcher honours the same build entry point and its managed prepare command ran successfully against this installation.
+- The separate `D:\Monado Next Work\monado-qa` installation started borderless at 2560 × 1440 with DLSS active. The game still used a 1920 × 1080 DLSS output buffer in sampled scenes. The graphics control advertises a resolution target so this distinction is visible.
+- Verified loose RomFS profile mounting against the game log using a same-content replacement. A register-only cheat fixture was imported but produced no activation log. The bundled runtime calls its cheat VM on its other renderer's present path, so the launcher keeps cheat activation unavailable on NVN-HLE.
+- Backups, restore rollback, shader cache archiving and import compatibility passed automated tests. A save tree snapshot was also created from the QA install. A gameplay save/reload round trip remains open.
+- The RecompLauncher manifest passes the upstream JSON schema. The application supports managed prepare and play arguments, with full client integration still pending. The local package contains the launcher and its source plus tooling and documentation. Setup fetches the upstream runtime separately.
+- The legacy 120 FPS settings were measured at about 60 presents per second on the Switch 2 Edition. See [frame-rate development](docs/FRAME-RATE.md) for the local comparison and checks required before exposing 120 FPS.
+
+The original DLSS installation at `D:\Monado Next Work\xcde-200` remained separate from the QA changes.

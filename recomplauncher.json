@@ -1,0 +1,31 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your Xenoblade Chronicles: Definitive Edition Switch 2 Edition 2.0.0 NUP",
+      "formats": [{ "type": "file", "extensions": ["nup"] }]
+    }
+  ],
+  "prepare": {
+    "program": ["Monado Next.exe"],
+    "args": ["--prepare", "--game={input:game}", "--data={data}/game"],
+    "done": ["{data}/game/setup_state.tsv", "{data}/game/xcde.exe"],
+    "options": [
+      {
+        "id": "dlss",
+        "label": "Download NVIDIA DLSS Super Resolution",
+        "gpu": "nvidia",
+        "os": ["windows"],
+        "args": ["--dlss"],
+        "license": { "name": "NVIDIA RTX SDKs license", "url": "https://github.com/NVIDIA/DLSS/blob/main/LICENSE.txt" }
+      }
+    ]
+  },
+  "start": {
+    "program": ["Monado Next.exe"],
+    "args": ["--play", "--data={data}/game"]
+  },
+  "saves": ["{data}/game/save"]
+}

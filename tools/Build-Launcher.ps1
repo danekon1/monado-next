@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#requires -Version 7.0
+param([string]$Output = (Join-Path $PSScriptRoot '../dist/Monado Next.exe'))
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$framework = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319'
+$target = [IO.Path]::GetFullPath($Output)
+$directory = Split-Path -Parent $target
+$null = New-Item -ItemType Directory -Path $directory -Force
+$icon = Join-Path $directory 'Monado Next.ico'
+
+Add-Type -AssemblyName System.Drawing
+$image = [Drawing.Bitmap]::new(64, 64)
+$paint = [Drawing.Graphics]::FromImage($image)
+$png = [IO.MemoryStream]::new()
+$fill = [Drawing.SolidBrush]::new([Drawing.ColorTranslator]::FromHtml('#214A4D'))
+$stroke = [Drawing.Pen]::new([Drawing.ColorTranslator]::FromHtml('#73F5CD'), 2)
+try {
+    $paint.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $paint.Clear([Drawing.Color]::Transparent)
+    $diamond = [Drawing.Point[]]@([Drawing.Point]::new(32,2),[Drawing.Point]::new(62,32),
+        [Drawing.Point]::new(32,62),[Drawing.Point]::new(2,32))
+    $spark = [Drawing.Point[]]@([Drawing.Point]::new(16,37),[Drawing.Point]::new(31,16),
+        [Drawing.Point]::new(35,28),[Drawing.Point]::new(47,22),[Drawing.Point]::new(33,48),[Drawing.Point]::new(29,36))
+    $paint.FillPolygon($fill, $diamond)
+    $paint.DrawPolygon($stroke, $diamond)
+    $stroke.Width = 4
+    $paint.DrawPolygon($stroke, $spark)
+    $image.Save($png, [Drawing.Imaging.ImageFormat]::Png)
+    $file = [IO.BinaryWriter]::new([IO.File]::Create($icon))
+    try {
+        $file.Write([byte[]]@(0,0,1,0,1,0,64,64,0,0,1,0,32,0))
+        $file.Write([uint32]$png.Length)
+        $file.Write([uint32]22)
+        $file.Write($png.ToArray())
+    }
+    finally { $file.Dispose() }
+}
+finally {
+    $stroke.Dispose(); $fill.Dispose(); $png.Dispose(); $paint.Dispose(); $image.Dispose()
+}
+
+$references = @(
+    "$framework/WPF/PresentationCore.dll", "$framework/WPF/PresentationFramework.dll",
+    "$framework/WPF/WindowsBase.dll", "$framework/System.Xaml.dll",
+    "$framework/System.Drawing.dll", "$framework/System.Windows.Forms.dll",
+    "$framework/System.Web.Extensions.dll"
+) | ForEach-Object { "/reference:$_" }
+$sources = @((Join-Path $root 'launcher\Infrastructure.cs'), (Join-Path $root 'launcher\Launcher.cs'))
+$arguments = @('/nologo', '/platform:x64', '/target:winexe', '/optimize+', "/win32icon:$icon", "/out:$target") + $references + $sources
+$response = Join-Path $directory ('csc-' + [Guid]::NewGuid().ToString('N') + '.rsp')
+try {
+    $arguments | ForEach-Object { '"' + $_ + '"' } | Set-Content -LiteralPath $response -Encoding utf8BOM
+    & "$framework/csc.exe" "@$response"
+}
+finally { Remove-Item -LiteralPath $response }
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$target

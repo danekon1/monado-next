@@ -6,6 +6,16 @@ Monado Next targets *Xenoblade Chronicles: Definitive Edition – Nintendo Switc
 
 The first local build reached the game's title screen and advanced through New Game to the opening bonus notice. See the development log for the exact build and what was verified.
 
+## Monado Next launcher
+
+Windows x64 with .NET Framework 4.8 and PowerShell 7. Open **Monado Next.exe** and choose the installation folder on **Play & setup**. For a new build, select your NUP and an empty folder on a drive with at least 42 GiB free. Choose **Validate** to check the build, then **Build game**. The setup fetches the pinned recompiler and runtime and builds the game on your PC. RTX users can choose the optional NVIDIA DLSS component.
+
+**Graphics** explains each choice, with frame delivery, window resizing and DLSS models under **Advanced graphics**. **Diagnostics** reads frame times from the Vulkan renderer. The default game pacing targets 60 FPS. The [frame-rate development notes](docs/FRAME-RATE.md) cover the native 120 FPS work.
+
+**Mods & cheats** can load loose base-game RomFS replacements from a named profile. Use **Play vanilla** to temporarily bypass all profile content. Cheat files can be imported and version-checked while runtime activation is pending. **Saves** can back up the current save tree and restore a snapshot while keeping the previous save.
+
+Run `./tools/Build-Launcher.ps1` to compile the launcher. Run `./tools/Package-Launcher.ps1` to make a local Windows ZIP.
+
 ## Development
 
 - [Development progress](DEVELOPMENT.md) records the latest local build and verification.

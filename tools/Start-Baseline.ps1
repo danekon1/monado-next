@@ -3,7 +3,11 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [string]$InstallDirectory
+    [string]$InstallDirectory,
+    [string]$ModDirectory,
+    [string]$DisabledMods,
+    [switch]$Vanilla,
+    [switch]$WaitForExit
 )
 
 $ErrorActionPreference = 'Stop'
@@ -36,6 +40,15 @@ foreach ($line in [System.IO.File]::ReadLines($setupEnvironment)) {
 $start.Environment['NXRT_FS_SAVE_DIR'] = Join-Path $runDirectory 'save'
 $start.Environment['NXRT_INI'] = Join-Path $runDirectory 'nxrt.ini'
 $start.Environment['NXRT_NVN_SHADER_CACHE'] = Join-Path $runDirectory 'shader_cache/spirv'
+if ($Vanilla) {
+    $start.Environment['NXRT_FS_MODS'] = Join-Path $runDirectory ('monado-data/vanilla/' + [Guid]::NewGuid().ToString('N'))
+}
+elseif ($PSBoundParameters.ContainsKey('ModDirectory')) {
+    $start.Environment['NXRT_FS_MODS'] = [System.IO.Path]::GetFullPath($ModDirectory)
+}
+if ($PSBoundParameters.ContainsKey('DisabledMods')) {
+    $start.Environment['NXRT_MODS_DISABLED'] = $DisabledMods
+}
 
 foreach ($argument in @('--exefs', (Join-Path $runDirectory 'exefs'), '--link', 'host', '--gfx', 'window', '--log', $log)) {
     $start.ArgumentList.Add($argument)
@@ -43,3 +56,7 @@ foreach ($argument in @('--exefs', (Join-Path $runDirectory 'exefs'), '--link', 
 
 $process = [System.Diagnostics.Process]::Start($start)
 [pscustomobject]@{ ProcessId = $process.Id; Log = $log }
+if ($WaitForExit) {
+    $process.WaitForExit()
+    exit $process.ExitCode
+}
