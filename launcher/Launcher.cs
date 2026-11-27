@@ -5,6 +5,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Windows.Markup;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows;
@@ -90,14 +92,76 @@ namespace MonadoNext
     internal sealed class Launcher : Window
     {
         private static Brush Color(string value) { return (Brush)new BrushConverter().ConvertFromString(value); }
-        private static readonly Brush BackgroundColor = Color("#08131B");
-        private static readonly Brush Surface = Color("#10232E");
-        private static readonly Brush ControlColor = Color("#193441");
-        private static readonly Brush Line = Color("#254853");
-        private static readonly Brush TextColor = Color("#E8F4F4");
-        private static readonly Brush Muted = Color("#A0BCC4");
-        private static readonly Brush Accent = Color("#73F5CD");
-        private static readonly Brush Dark = Color("#09221E");
+        private static readonly Brush BackgroundColor = Color("#101114");
+        private static readonly Brush RailColor = Color("#16171B");
+        private static readonly Brush Surface = Color("#1B1D22");
+        private static readonly Brush ControlColor = Color("#252830");
+        private static readonly Brush Line = Color("#343841");
+        private static readonly Brush TextColor = Color("#F5F5F7");
+        private static readonly Brush Muted = Color("#AFB4C0");
+        private static readonly Brush Accent = Color("#AE3049");
+        private static readonly Brush Active = Color("#42212A");
+        private static readonly Brush Blue = Color("#78C7FF");
+        private static readonly GraphicsPreset[] Presets = GraphicsPreset.Load();
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+        private static readonly Style PickerStyle = (Style)XamlReader.Parse(@"
+            <Style xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation"" xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml"" TargetType=""ComboBox"">
+              <Setter Property=""ItemContainerStyle"">
+                <Setter.Value>
+                  <Style TargetType=""ComboBoxItem"">
+                    <Setter Property=""Padding"" Value=""10,7""/>
+                    <Setter Property=""Foreground"" Value=""#F5F5F7""/>
+                    <Setter Property=""Template"">
+                      <Setter.Value>
+                        <ControlTemplate TargetType=""ComboBoxItem"">
+                          <Border x:Name=""Item"" Background=""Transparent"" Padding=""{TemplateBinding Padding}"">
+                            <ContentPresenter/>
+                          </Border>
+                          <ControlTemplate.Triggers>
+                            <Trigger Property=""IsHighlighted"" Value=""True""><Setter TargetName=""Item"" Property=""Background"" Value=""#343841""/></Trigger>
+                            <Trigger Property=""IsSelected"" Value=""True""><Setter TargetName=""Item"" Property=""Background"" Value=""#42212A""/></Trigger>
+                          </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                      </Setter.Value>
+                    </Setter>
+                  </Style>
+                </Setter.Value>
+              </Setter>
+              <Setter Property=""Template"">
+                <Setter.Value>
+                  <ControlTemplate TargetType=""ComboBox"">
+                    <Grid>
+                      <ToggleButton Focusable=""False"" ClickMode=""Press"" IsChecked=""{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"">
+                        <ToggleButton.Template>
+                          <ControlTemplate TargetType=""ToggleButton"">
+                            <Border x:Name=""Face"" Background=""#252830"" BorderBrush=""#343841"" BorderThickness=""1"" CornerRadius=""5"">
+                              <Path HorizontalAlignment=""Right"" VerticalAlignment=""Center"" Margin=""0,0,13,0"" Data=""M0,0 L4,4 8,0"" Stroke=""#78C7FF"" StrokeThickness=""1.5""/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                              <Trigger Property=""IsMouseOver"" Value=""True""><Setter TargetName=""Face"" Property=""BorderBrush"" Value=""#78C7FF""/></Trigger>
+                              <Trigger Property=""IsChecked"" Value=""True""><Setter TargetName=""Face"" Property=""BorderBrush"" Value=""#78C7FF""/></Trigger>
+                            </ControlTemplate.Triggers>
+                          </ControlTemplate>
+                        </ToggleButton.Template>
+                      </ToggleButton>
+                      <ContentPresenter IsHitTestVisible=""False"" Margin=""10,0,31,0"" VerticalAlignment=""Center""
+                        Content=""{TemplateBinding SelectionBoxItem}"" ContentTemplate=""{TemplateBinding SelectionBoxItemTemplate}"" ContentTemplateSelector=""{TemplateBinding ItemTemplateSelector}""/>
+                      <Popup x:Name=""PART_Popup"" Placement=""Bottom"" IsOpen=""{TemplateBinding IsDropDownOpen}"" AllowsTransparency=""True"" Focusable=""False"">
+                        <Border Margin=""0,3,0,0"" MinWidth=""{TemplateBinding ActualWidth}"" Background=""#1B1D22"" BorderBrush=""#59616F"" BorderThickness=""1"" CornerRadius=""5"">
+                          <ScrollViewer MaxHeight=""300"" CanContentScroll=""True""><ItemsPresenter/></ScrollViewer>
+                        </Border>
+                      </Popup>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                      <Trigger Property=""IsEnabled"" Value=""False""><Setter Property=""Opacity"" Value=""0.55""/></Trigger>
+                    </ControlTemplate.Triggers>
+                  </ControlTemplate>
+                </Setter.Value>
+              </Setter>
+            </Style>");
         private readonly Runtime runtime;
         private readonly StackPanel content = new StackPanel();
         private readonly TextBlock footer;
@@ -108,6 +172,7 @@ namespace MonadoNext
         private TextBlock playStatus;
         private Button play;
         private bool busy;
+        private System.Action refreshSharedSettings;
 
         public Launcher(Runtime runtime)
         {
@@ -119,21 +184,32 @@ namespace MonadoNext
             Foreground = TextColor;
             FontFamily = new FontFamily("Segoe UI");
             FontSize = 14;
+            UseLayoutRounding = true;
+            SourceInitialized += (sender, e) => {
+                IntPtr handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+                int dark = 1;
+                int caption = 0x001b1716, border = 0x00413834, text = 0x00f7f5f5;
+                DwmSetWindowAttribute(handle, 20, ref dark, sizeof(int));
+                DwmSetWindowAttribute(handle, 34, ref border, sizeof(int));
+                DwmSetWindowAttribute(handle, 35, ref caption, sizeof(int));
+                DwmSetWindowAttribute(handle, 36, ref text, sizeof(int));
+            };
+            Activated += (sender, e) => { if (!busy && refreshSharedSettings != null) refreshSharedSettings(); };
             string executable = System.Reflection.Assembly.GetExecutingAssembly().Location;
             using (var icon = System.Drawing.Icon.ExtractAssociatedIcon(executable))
                 if (icon != null) Icon = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(icon.Handle, Int32Rect.Empty,
                     System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
 
             var shell = new Grid();
-            shell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(202) });
+            shell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(196) });
             shell.ColumnDefinitions.Add(new ColumnDefinition());
-            var rail = new DockPanel { Background = Color("#0D1E27"), LastChildFill = false };
+            var rail = new DockPanel { Background = RailColor, LastChildFill = false };
             var brand = new StackPanel { Margin = new Thickness(22, 25, 20, 32) };
             brand.Children.Add(Mark(46));
             brand.Children.Add(Caption("Monado Next", 22, TextColor, 9, true));
             brand.Children.Add(Caption("Developed by Danekon", 12, Muted, 2));
             DockPanel.SetDock(brand, Dock.Top); rail.Children.Add(brand);
-            string[] pages = { "Play & setup", "Graphics", "Controls", "Mods & cheats", "Saves", "Diagnostics" };
+            string[] pages = { "Play", "Graphics", "Controls", "Mods & cheats", "Saves", "Diagnostics" };
             for (int i = 0; i < pages.Length; i++)
             {
                 int index = i;
@@ -146,7 +222,8 @@ namespace MonadoNext
             var version = Caption("Windows x64  ·  0.1.0", 12, Muted);
             version.Margin = new Thickness(22, 0, 14, 20);
             DockPanel.SetDock(version, Dock.Bottom); rail.Children.Add(version);
-            shell.Children.Add(rail);
+            shell.Children.Add(new Border { Background = RailColor, BorderBrush = Line,
+                BorderThickness = new Thickness(0, 0, 1, 0), Child = rail });
 
             var panel = new DockPanel();
             footer = Caption("", 13, Muted);
@@ -155,7 +232,7 @@ namespace MonadoNext
             var status = new Border { BorderBrush = Line, BorderThickness = new Thickness(0, 1, 0, 0), Child = footer };
             DockPanel.SetDock(status, Dock.Bottom); panel.Children.Add(status);
             content.Margin = new Thickness(30, 24, 30, 26);
-            scroller = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            scroller = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden };
             panel.Children.Add(scroller);
             Grid.SetColumn(panel, 1); shell.Children.Add(panel);
             Content = shell;
@@ -170,8 +247,8 @@ namespace MonadoNext
         {
             var canvas = new Canvas { Width = 48, Height = 48 };
             canvas.Children.Add(new Polygon { Points = new PointCollection { new Point(24, 1), new Point(47, 24),
-                new Point(24, 47), new Point(1, 24) }, Fill = Color("#214A4D"), Stroke = Accent, StrokeThickness = 1 });
-            canvas.Children.Add(new System.Windows.Shapes.Path { Stroke = Accent, StrokeThickness = 3,
+                new Point(24, 47), new Point(1, 24) }, Fill = Active, Stroke = Accent, StrokeThickness = 1 });
+            canvas.Children.Add(new System.Windows.Shapes.Path { Stroke = Blue, StrokeThickness = 3,
                 Data = Geometry.Parse("M12,28 L23,12 L26,21 L35,17 L25,36 L22,27 Z") });
             return new Viewbox { Width = size, Height = size, Child = canvas, HorizontalAlignment = HorizontalAlignment.Left };
         }
@@ -190,7 +267,7 @@ namespace MonadoNext
         private Button AsyncAction(string label, Func<Task> click, bool primary = false)
         {
             var button = new Button { Content = label, Padding = new Thickness(15, 9, 15, 9),
-                Background = primary ? Accent : ControlColor, Foreground = primary ? Dark : TextColor,
+                Background = primary ? Accent : ControlColor, Foreground = TextColor,
                 BorderBrush = primary ? Accent : Line, BorderThickness = new Thickness(1), Cursor = System.Windows.Input.Cursors.Hand };
             var outline = new FrameworkElementFactory(typeof(Border));
             outline.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
@@ -207,6 +284,8 @@ namespace MonadoNext
             hover.Setters.Add(new Setter(UIElement.OpacityProperty, .82)); template.Triggers.Add(hover);
             var disabled = new Trigger { Property = UIElement.IsEnabledProperty, Value = false };
             disabled.Setters.Add(new Setter(UIElement.OpacityProperty, .40)); template.Triggers.Add(disabled);
+            var focus = new Trigger { Property = UIElement.IsKeyboardFocusedProperty, Value = true };
+            focus.Setters.Add(new Setter(Control.BorderBrushProperty, Blue)); template.Triggers.Add(focus);
             button.Template = template;
             button.Click += async (sender, e) => {
                 if (busy) return;
@@ -266,7 +345,7 @@ namespace MonadoNext
         private static ComboBox Select(IEnumerable<string> values, string current)
         {
             var box = new ComboBox { MinHeight = 30, Padding = new Thickness(8, 4, 8, 4), ItemsSource = values,
-                Foreground = Dark, Background = Color("#DFF3EC"), BorderBrush = Line };
+                Foreground = TextColor, Style = PickerStyle };
             box.SelectedItem = current;
             if (box.SelectedIndex < 0) box.SelectedIndex = 0;
             return box;
@@ -288,12 +367,13 @@ namespace MonadoNext
             if (busy) return;
             content.Children.Clear();
             scroller.ScrollToTop();
+            refreshSharedSettings = null;
             live = null; play = null; playStatus = null; setupStatus = null;
             for (int i = 0; i < nav.Length; i++)
             {
-                nav[i].Background = i == page ? Accent : Color("#0D1E27");
-                nav[i].Foreground = i == page ? Dark : TextColor;
-                nav[i].BorderBrush = i == page ? Accent : Color("#0D1E27");
+                nav[i].Background = i == page ? Active : RailColor;
+                nav[i].Foreground = i == page ? TextColor : Muted;
+                nav[i].BorderBrush = i == page ? Accent : RailColor;
             }
             if (page == 0) Home();
             if (page == 1) Graphics();
@@ -356,14 +436,30 @@ namespace MonadoNext
 
         private void Home()
         {
-            var hero = Card("Xenoblade Chronicles", "Definitive Edition   /   Nintendo Switch 2 Edition");
-            hero.Children.Add(Mark(61));
-            playStatus = Caption("", 14, Accent, 11, true); hero.Children.Add(playStatus);
-            play = AsyncAction("Play", () => Launch(false), true);
-            hero.Children.Add(Buttons(play, AsyncAction("Play vanilla", () => Launch(true))));
-            live = Caption("", 12, Muted, 5); hero.Children.Add(live);
+            var hero = new Grid { Background = new LinearGradientBrush(
+                (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#1D2027"),
+                (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#342027"), 12), ClipToBounds = true };
+            var stripes = new Canvas { Width = 232, Height = 170, HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false };
+            stripes.Children.Add(new Line { X1 = 207, Y1 = -8, X2 = 88, Y2 = 171, Stroke = Accent, StrokeThickness = 51, Opacity = .5 });
+            stripes.Children.Add(new Line { X1 = 226, Y1 = -8, X2 = 107, Y2 = 171, Stroke = Blue, StrokeThickness = 2, Opacity = .8 });
+            stripes.Children.Add(new Line { X1 = 254, Y1 = -8, X2 = 135, Y2 = 171, Stroke = Blue, StrokeThickness = 1, Opacity = .4 });
+            hero.Children.Add(stripes);
+            var intro = new StackPanel { Margin = new Thickness(24, 23, 24, 22) };
+            intro.Children.Add(Caption("Xenoblade Chronicles", 33, TextColor, 0, true));
+            intro.Children.Add(Caption("Definitive Edition  /  Switch 2 Edition", 14, Muted, 3));
+            playStatus = Caption("", 13, Blue, 13, true); intro.Children.Add(playStatus);
+            play = AsyncAction("Play game", () => Launch(false), true);
+            play.MinWidth = 132;
+            intro.Children.Add(Buttons(play, AsyncAction("Play without mods", () => Launch(true))));
+            hero.Children.Add(intro);
+            content.Children.Add(new Border { CornerRadius = new CornerRadius(9), BorderBrush = Line,
+                BorderThickness = new Thickness(1), Child = hero });
 
-            var setup = Card("Game setup", "Choose an existing installation, or build from your own decrypted NUP.");
+            var setup = new StackPanel { Margin = new Thickness(16, 2, 16, 14) };
+            content.Children.Add(new Expander { Header = "Installation", Foreground = TextColor,
+                FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 18, 0, 0),
+                IsExpanded = !runtime.Ready, Content = setup });
             var install = Row(setup, "Installation folder", Field(runtime.Options.Install, true));
             var input = Row(setup, "Game data", Field(runtime.Options.Dump, true));
             var dlss = Toggle("Install NVIDIA DLSS Super Resolution for RTX", runtime.Options.DownloadDlss);
@@ -421,7 +517,7 @@ namespace MonadoNext
         private bool RequireInstall()
         {
             if (runtime.Ready) return true;
-            Card("Game setup required", "Choose a built installation on Play & setup.");
+            Card("Game setup required", "Open Play and choose an installation.");
             return false;
         }
 
@@ -436,10 +532,19 @@ namespace MonadoNext
             if (!RequireInstall()) return;
             var ini = new Ini(runtime.RunPath("nxrt.ini"));
             var controls = new Ini(runtime.RunPath("controls.ini"));
-            var panel = Card("Display");
+            var presetPanel = Card("Graphics preset", "Sets the output target and window scaling. The game can adjust its internal resolution.");
+            var tiles = new UniformGrid { Columns = Presets.Length, Margin = new Thickness(0, 12, -7, 0) };
+            presetPanel.Children.Add(tiles);
+            var presetDetail = Caption("", 13, Muted, 7);
+            presetPanel.Children.Add(presetDetail);
+            var panel = Card("Display & image");
             bool hasDlss = File.Exists(runtime.RunPath("user", "streamline", "sl.interposer.dll"));
+            Func<Tuple<DateTime, DateTime>> readVersion = () => Tuple.Create(
+                File.GetLastWriteTimeUtc(runtime.RunPath("nxrt.ini")), File.GetLastWriteTimeUtc(runtime.RunPath("controls.ini")));
+            var version = readVersion();
             var resolution = GraphicsRow(panel, "Target resolution", ini.Get("am", "resolution", ""),
-                Choice("", "Console default", "Use the game's default resolution. Individual scenes can choose a lower size."),
+                Choice("", "Game default", "Use the game's default resolution. Individual scenes can choose a lower size."),
+                Choice("1280x720", "720p  ·  1280 × 720", "Requests the smallest output size for lighter rendering."),
                 Choice("1920x1080", "1080p  ·  1920 × 1080", "Requests a lighter output size. A good starting point if busy scenes stutter."),
                 Choice("2560x1440", "1440p  ·  2560 × 1440", "Requests a sharper picture on a 1440p display. The game can still render some scenes at a lower size."),
                 Choice("3840x2160", "4K  ·  3840 × 2160", "Requests the highest output size here. The game can use lower resolutions and resize the picture."));
@@ -453,7 +558,7 @@ namespace MonadoNext
                     : "Let the game choose when to upscale. It uses FSR 1 when NVIDIA DLSS is unavailable."),
                 Choice("dlss", "NVIDIA DLSS Super Resolution", hasDlss
                     ? "Uses information from past frames to keep fine details clearer in motion. Requires a GeForce RTX GPU."
-                    : "Requires a GeForce RTX GPU and the optional NVIDIA DLSS download in Play & setup."),
+                    : "Requires a GeForce RTX GPU and the optional NVIDIA DLSS download under Installation."),
                 Choice("fsr1", "AMD FSR 1", "Upscales each frame on its own and works across GPU brands. Fine details can shimmer in motion."),
                 Choice("off", "Basic scaling", "Resizes the image without DLSS or FSR sharpening. It can look softer at low internal resolutions."));
 
@@ -479,14 +584,52 @@ namespace MonadoNext
                 Choice("J", "Alternative model (Preset J)", "An optional NVIDIA model to compare for image clarity and stability."),
                 Choice("L", "Alternative model (Preset L)", "An optional NVIDIA model to compare for image clarity and stability."),
                 Choice("M", "Alternative model (Preset M)", "An optional NVIDIA model to compare for image clarity and stability."));
+            var presetButtons = Presets.Select(preset => {
+                var button = Action(preset.Name, () => {
+                    resolution.SelectedValue = preset.Resolution;
+                    scale.SelectedValue = preset.Filter;
+                });
+                var label = new StackPanel();
+                label.Children.Add(Caption(preset.Name, 15, TextColor, 0, true));
+                label.Children.Add(Caption((preset.Height == "2160" ? "4K" : preset.Height + "p") + " target", 12, Muted, 4));
+                button.Content = label;
+                button.Margin = new Thickness(0, 0, 7, 0);
+                button.HorizontalContentAlignment = HorizontalAlignment.Left;
+                AutomationName(button, preset.Name + " graphics preset");
+                tiles.Children.Add(button);
+                return button;
+            }).ToArray();
+            System.Action refreshPreset = () => {
+                var match = Presets.FirstOrDefault(preset =>
+                    string.Equals(preset.Resolution, (string)resolution.SelectedValue, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(preset.Filter, (string)scale.SelectedValue, StringComparison.OrdinalIgnoreCase));
+                presetDetail.Text = match == null ? "Custom output and scaling." : match.Detail;
+                for (int i = 0; i < Presets.Length; i++) {
+                    bool active = Presets[i] == match;
+                    presetButtons[i].Background = active ? Active : ControlColor;
+                    presetButtons[i].BorderBrush = active ? Accent : Line;
+                }
+            };
+            resolution.SelectionChanged += (sender, e) => refreshPreset();
+            scale.SelectionChanged += (sender, e) => refreshPreset();
+            refreshPreset();
             System.Action refreshModel = () => model.IsEnabled = hasDlss &&
                 ((string)upscaler.SelectedValue == "console" || (string)upscaler.SelectedValue == "dlss");
             upscaler.SelectionChanged += (sender, e) => refreshModel();
             refreshModel();
+            bool edited = false;
+            foreach (var box in new[] { resolution, window, upscaler, sync, scale, model })
+                box.SelectionChanged += (sender, e) => edited = true;
+            refreshSharedSettings = () => { if (!edited && !version.Equals(readVersion())) ShowPage(1); };
             panel.Children.Add(Buttons(Action("Save graphics settings", () => {
                 EnsureStopped();
+                if (!version.Equals(readVersion())) {
+                    ShowPage(1);
+                    Report("The game saved newer settings. The latest values are now shown.");
+                    return;
+                }
                 if ((string)upscaler.SelectedValue == "dlss" && !hasDlss)
-                    throw new InvalidOperationException("Install the optional NVIDIA DLSS component in Play & setup first.");
+                    throw new InvalidOperationException("Install the optional NVIDIA DLSS component under Installation first.");
                 var config = new Ini(runtime.RunPath("nxrt.ini"));
                 config.Set("am", "resolution", resolution.SelectedIndex == 0 ? null : (string)resolution.SelectedValue);
                 config.Set("nvnhle", "vsync", (string)sync.SelectedValue);
@@ -496,11 +639,10 @@ namespace MonadoNext
                 config.Save();
                 var gameControls = new Ini(runtime.RunPath("controls.ini"));
                 gameControls.Set("display", "window_mode", (string)window.SelectedValue); gameControls.Save();
+                version = readVersion();
+                edited = false;
                 Report("Graphics settings saved for the next launch.");
             }, true)));
-            var timing = Card("Frame rate", "This build uses the game's original pacing, with a 60 FPS target. Scenes can run below that target.");
-            live = Caption("", 13, Accent, 8);
-            timing.Children.Add(live);
         }
 
         private sealed class GraphicsChoice
@@ -527,7 +669,7 @@ namespace MonadoNext
             var row = new StackPanel { Margin = new Thickness(0, 5, 0, 0) };
             parent.Children.Add(row);
             var options = new ComboBox { MinHeight = 31, Padding = new Thickness(8, 4, 8, 4), ItemsSource = choices,
-                Foreground = Dark, Background = Color("#DFF3EC"), BorderBrush = Line,
+                Foreground = TextColor, Style = PickerStyle,
                 DisplayMemberPath = "Label", SelectedValuePath = "Value" };
             Row(row, label, options);
             var help = Caption("", 13, Muted, 5);
@@ -561,24 +703,42 @@ namespace MonadoNext
             if (!RequireInstall()) return;
             var config = new Ini(runtime.RunPath("controls.ini"));
             var pad = Card("Controller & mouse");
-            var style = Row(pad, "Button prompts", Select(new[] { "auto", "switch", "xbox", "playstation", "keyboard" },
-                config.Get("prompts", "style", "auto")));
+            var style = GraphicsRow(pad, "Button prompts", config.Get("prompts", "style", "auto"),
+                Choice("auto", "Automatic (recommended)", "Follow the last keyboard or controller input in the F1 controls guide."),
+                Choice("switch", "Nintendo Switch", "Always show Nintendo button names in the guide."),
+                Choice("xbox", "Xbox", "Always show Xbox button names in the guide."),
+                Choice("playstation", "PlayStation", "Always show PlayStation button names in the guide."),
+                Choice("keyboard", "Keyboard and mouse", "Always show keyboard bindings in the guide."));
             var left = Row(pad, "Left stick dead zone", Field(config.Get("pad", "deadzone", "0.1")));
             var right = Row(pad, "Right stick dead zone", Field(config.Get("pad", "right_deadzone", "0.1")));
             var sens = Row(pad, "Controller aim sensitivity", Field(config.Get("pad", "look_sens", "1")));
             var mouse = Row(pad, "Mouse camera sensitivity", Field(config.Get("mouse", "alt_sensitivity", "2")));
             var rumble = Toggle("Controller vibration", On(config.Get("pad", "rumble", "1"))); pad.Children.Add(rumble);
             var padLine = Caption("", 13, Muted, 10); pad.Children.Add(padLine);
+            Func<DateTime> readVersion = () => File.GetLastWriteTimeUtc(runtime.RunPath("controls.ini"));
+            var version = readVersion();
+            bool edited = false;
+            style.SelectionChanged += (sender, e) => edited = true;
+            foreach (var field in new[] { left, right, sens, mouse }) field.TextChanged += (sender, e) => edited = true;
+            rumble.Click += (sender, e) => edited = true;
+            refreshSharedSettings = () => { if (!edited && version != readVersion()) ShowPage(2); };
             pad.Children.Add(Buttons(Action("Save input settings", () => {
                 EnsureStopped();
+                if (version != readVersion()) {
+                    ShowPage(2);
+                    Report("The game saved newer controls. The latest values are now shown.");
+                    return;
+                }
                 var settings = new Ini(runtime.RunPath("controls.ini"));
                 settings.Set("pad", "deadzone", Number(left, 0, .95, "Left stick dead zone"));
                 settings.Set("pad", "right_deadzone", Number(right, 0, .95, "Right stick dead zone"));
                 settings.Set("pad", "look_sens", Number(sens, .05, 10, "Controller aim sensitivity"));
                 settings.Set("mouse", "alt_sensitivity", Number(mouse, .05, 10, "Mouse camera sensitivity"));
                 settings.Set("pad", "rumble", rumble.IsChecked == true ? "1" : "0");
-                settings.Set("prompts", "style", (string)style.SelectedItem);
+                settings.Set("prompts", "style", (string)style.SelectedValue);
                 settings.Save();
+                version = readVersion();
+                edited = false;
                 Report("Input settings saved.");
             }, true), Action("Detect XInput controllers", () => padLine.Text = Pads.Status())));
 

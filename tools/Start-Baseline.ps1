@@ -39,6 +39,7 @@ foreach ($line in [System.IO.File]::ReadLines($setupEnvironment)) {
 }
 $start.Environment['NXRT_FS_SAVE_DIR'] = Join-Path $runDirectory 'save'
 $start.Environment['NXRT_INI'] = Join-Path $runDirectory 'nxrt.ini'
+$start.Environment['MONADO_NEXT_GRAPHICS_PRESETS'] = Join-Path (Split-Path -Parent $PSScriptRoot) 'config/graphics-presets.tsv'
 $start.Environment['NXRT_NVN_SHADER_CACHE'] = Join-Path $runDirectory 'shader_cache/spirv'
 if ($Vanilla) {
     $start.Environment['NXRT_FS_MODS'] = Join-Path $runDirectory ('monado-data/vanilla/' + [Guid]::NewGuid().ToString('N'))

@@ -1,0 +1,1045 @@
+diff --git a/third_party/fefw-recomp/MODIFICATIONS.md b/third_party/fefw-recomp/MODIFICATIONS.md
+index b351dbc..40abcf8 100644
+--- a/third_party/fefw-recomp/MODIFICATIONS.md
++++ b/third_party/fefw-recomp/MODIFICATIONS.md
+@@ -277,3 +277,6 @@ git log --oneline 6f1d964..HEAD -- third_party/fefw-recomp
+   - `runtime/src/gfx/nvn/{nvn_prewarm.cpp,nvn_pipeline.cpp,nvn_gpl.cpp}`, `runtime/docs/CONFIG.md`: add boot shader preparation (`[nvn] shader_prepare`), share prepared Vulkan GPL libraries with runtime `GraphicsPipeline::add_variant()` cache keys, clear per-module prepared caches cleanly on reset, bump `kPrepareScheme` to `2`, and preserve FS outputs when `key.color_count == 0` so prewarmed depth/shadow FS variants match draw-time keys (`0` draw-time stalls).
+ - **2026-11-25 (3D texture block depth):**
+   - `runtime/src/gfx/nvn/nvn_texture_layout.cpp`, `runtime/tests/gfx/test_nvn_texture.cpp`: size the level-0 block depth of non-sparse 3D textures to the slice count (smallest power of two covering it, at most 16) instead of always 16, and take the 3D block shape from a packaged layout's byte 0 (low half height, high half depth); fixes XC2's 256x128x8 BC4 lightning flipbook drawing as purple stripes. Adds `layout_3d_block_depth_fits_the_slices`.
++
++- Monado Next settings: use a shared preset catalogue, persist NVN-HLE changes in one settings write, simplify and restyle F1, and add an input-aware button guide for the external input path.
++- Route external controller button mapping through the same remaps used by the F1 button guide.
+diff --git a/third_party/fefw-recomp/runtime/include/nxrt/config.h b/third_party/fefw-recomp/runtime/include/nxrt/config.h
+index bebfa30..be4c1cb 100644
+--- a/third_party/fefw-recomp/runtime/include/nxrt/config.h
++++ b/third_party/fefw-recomp/runtime/include/nxrt/config.h
+@@ -10,6 +10,7 @@
+ #pragma once
+ #include <cstdint>
+ #include <string>
++#include <span>
+ #include <vector>
+ 
+ namespace nxrt {
+@@ -46,6 +47,12 @@ std::string config_file_path();
+ std::string ini_merge(const std::string& base, const std::string& updates, const std::vector<std::string>& replace_sections = {});
+ // Writes `key = value` into config_file_path() (merged as ini_merge does; a temp file renamed over it) and config_set()s it so later reads
+ // see it (an environment variable still wins). False, with *err, when there is no ini path or the file cannot be written.
++struct ConfigWrite {
++    const char* section;
++    const char* key;
++    std::string value;
++};
++bool config_write(std::span<const ConfigWrite> changes, std::string* err = nullptr);
+ bool config_write(const char* section, const char* key, const std::string& value, std::string* err = nullptr);
+ 
+ }  // namespace nxrt
+diff --git a/third_party/fefw-recomp/runtime/include/nxrt/play.h b/third_party/fefw-recomp/runtime/include/nxrt/play.h
+index 2f89eca..4d4945d 100644
+--- a/third_party/fefw-recomp/runtime/include/nxrt/play.h
++++ b/third_party/fefw-recomp/runtime/include/nxrt/play.h
+@@ -27,6 +27,7 @@
+ #include "nxrt/gfx.h"
+ 
+ namespace nxrt::gfx { class Overlay; }
++namespace nxrt::platform { struct GamepadRaw; }
+ 
+ namespace nxrt::play {
+ 
+@@ -84,6 +85,7 @@ struct LivePadConfig {
+     float rumble_scale = 1.0f;
+ };
+ LivePadConfig live_pad_config();
++uint64_t external_pad_buttons(const platform::GamepadRaw& raw);
+ // Publishes the external input source's mapped Switch state (buttons + sticks -32767..32767) so the F1 menu's
+ // gamepad navigation (- + + chord, A/B/D-pad) and Live Switch Pad Monitor work live. Returns the Switch button mask
+ // currently held back from the game by the overlay (e.g. buttons still held right after closing the menu).
+diff --git a/third_party/fefw-recomp/runtime/src/diag/config.cpp b/third_party/fefw-recomp/runtime/src/diag/config.cpp
+index 1ecf888..de952ea 100644
+--- a/third_party/fefw-recomp/runtime/src/diag/config.cpp
++++ b/third_party/fefw-recomp/runtime/src/diag/config.cpp
+@@ -238,25 +238,37 @@ std::string config_file_path() {
+ }
+ 
+ bool config_write(const char* section, const char* key, const std::string& value, std::string* err) {
++    const ConfigWrite change{section, key, value};
++    return config_write(std::span{&change, 1}, err);
++}
++
++bool config_write(std::span<const ConfigWrite> changes, std::string* err) {
++    if (changes.empty()) return true;
++    static std::mutex write_mutex;
++    std::lock_guard<std::mutex> lock(write_mutex);
+     namespace fs = std::filesystem;
+     const std::string path = config_file_path();
+     if (path.empty()) {
+         if (err) *err = "no ini file in use";
+         return false;
+     }
+-    // A value parse_line would cut (a comment character after a space, edge spaces, a leading quote) is written quoted.
+-    std::string v = value;
+-    bool quote = !v.empty() && (is_space(v.front()) || is_space(v.back()) || v.front() == '"');
+-    for (size_t i = 1; i < v.size() && !quote; ++i) quote = (v[i] == ';' || v[i] == '#') && is_space(v[i - 1]);
+-    if (quote) v = "\"" + v + "\"";
+-    std::string base;
++    std::string text;
+     {
+         std::ifstream in(path, std::ios::binary);
+-        if (in) base.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
++        if (in) text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
++    }
++    for (const auto& change : changes) {
++        // Quote values that the parser would otherwise treat as comments or whitespace.
++        std::string value = change.value;
++        bool quote = !value.empty() && (is_space(value.front()) || is_space(value.back()) || value.front() == '"');
++        for (size_t i = 1; i < value.size() && !quote; ++i)
++            quote = (value[i] == ';' || value[i] == '#') && is_space(value[i - 1]);
++        if (quote) value = "\"" + value + "\"";
++        const std::string section = S(change.section);
++        const std::string entry = (section.empty() ? std::string() : "[" + section + "]\n") +
++                                  S(change.key) + " = " + value + "\n";
++        text = ini_merge(text, entry);
+     }
+-    const std::string sec = S(section);
+-    const std::string upd = (sec.empty() ? std::string() : "[" + sec + "]\n") + S(key) + " = " + v + "\n";
+-    const std::string text = ini_merge(base, upd);
+     const std::string tmp = path + ".tmp";
+     {
+         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+@@ -281,7 +293,7 @@ bool config_write(const char* section, const char* key, const std::string& value
+         if (err) *err = "cannot replace " + path + ": " + ec.message();
+         return false;
+     }
+-    config_set(section, key, value.c_str());
++    for (const auto& change : changes) config_set(change.section, change.key, change.value.c_str());
+     return true;
+ }
+ 
+diff --git a/third_party/fefw-recomp/runtime/src/gfx/play/pad_map.cpp b/third_party/fefw-recomp/runtime/src/gfx/play/pad_map.cpp
+index c29be91..7b0db89 100644
+--- a/third_party/fefw-recomp/runtime/src/gfx/play/pad_map.cpp
++++ b/third_party/fefw-recomp/runtime/src/gfx/play/pad_map.cpp
+@@ -70,7 +70,7 @@ uint16_t motor(float amp, double scale) {
+ 
+ }  // namespace
+ 
+-void map_pad(const platform::GamepadRaw& raw, const PadSettings& cfg, hid::NpadInput* out) {
++uint64_t map_pad_buttons(const platform::GamepadRaw& raw, const PadSettings& cfg) {
+     uint64_t bits = 0;
+     // A pressed source adds its remap, or its built-in buttons when it has none (kPadDefault).
+     auto press = [&](PadSrc src, uint64_t builtin) {
+@@ -92,8 +92,12 @@ void map_pad(const platform::GamepadRaw& raw, const PadSettings& cfg, hid::NpadI
+     if (raw.axes[kAxisLeftTrigger] / 32767.0 >= cfg.trigger_threshold) press(PadSrc::LeftTrigger, hid::btn(hid::kBtnZL));
+     if (raw.axes[kAxisRightTrigger] / 32767.0 >= cfg.trigger_threshold) press(PadSrc::RightTrigger, hid::btn(hid::kBtnZR));
+ 
++    return bits;
++}
++
++void map_pad(const platform::GamepadRaw& raw, const PadSettings& cfg, hid::NpadInput* out) {
+     const double dz = std::clamp(cfg.stick_deadzone, 0.0, 0.9), rdz = std::clamp(cfg.right_deadzone, 0.0, 0.9);
+-    out->buttons = bits;
++    out->buttons = map_pad_buttons(raw, cfg);
+     const double lmax = std::clamp(cfg.stick_max, 0.5, 1.0);
+     out->left = stick(norm_axis(raw.axes[kAxisLeftX]), -norm_axis(raw.axes[kAxisLeftY]), dz, lmax);
+     out->right = stick(norm_axis(raw.axes[kAxisRightX]), -norm_axis(raw.axes[kAxisRightY]), rdz, 1.0);
+diff --git a/third_party/fefw-recomp/runtime/src/gfx/play/pad_map.h b/third_party/fefw-recomp/runtime/src/gfx/play/pad_map.h
+index 2feb0e6..bc2e9ef 100644
+--- a/third_party/fefw-recomp/runtime/src/gfx/play/pad_map.h
++++ b/third_party/fefw-recomp/runtime/src/gfx/play/pad_map.h
+@@ -20,6 +20,7 @@ namespace nxrt::play {
+ // Stick dead zones: cfg.stick_deadzone for the left stick, cfg.right_deadzone for the right one.
+ // Outer zone (left stick only): cfg.stick_max (0.5..1, default 1 = off). The travel from the dead zone to stick_max is rescaled to 0..1, so a raw
+ // radius at or past stick_max gives full deflection.
++uint64_t map_pad_buttons(const platform::GamepadRaw& raw, const PadSettings& cfg);
+ void map_pad(const platform::GamepadRaw& raw, const PadSettings& cfg, hid::NpadInput* out);
+ 
+ // The right stick as the game's look input, in play: vertical flipped when cfg.invert_y, both axes times cfg.look_sens (clamped to 0.25..3), then pulled back
+diff --git a/third_party/fefw-recomp/runtime/src/gfx/play/play.cpp b/third_party/fefw-recomp/runtime/src/gfx/play/play.cpp
+index b101df8..a67ceab 100644
+--- a/third_party/fefw-recomp/runtime/src/gfx/play/play.cpp
++++ b/third_party/fefw-recomp/runtime/src/gfx/play/play.cpp
+@@ -30,6 +30,7 @@
+ #include <memory>
+ #include <mutex>
+ #include <thread>
++#include <array>
+ #include <vector>
+ 
+ #include "nxrt/audio_sink.h"
+@@ -746,10 +747,12 @@ void handle_event(const input::Event& e, uint64_t now) {
+         if (e.type == EventType::KeyDown && !(e.flags & input::kFlagRepeat)) toggle_fps_counter();
+         return;
+     }
++    const bool changes_device = (e.type == EventType::KeyDown && !(e.flags & input::kFlagRepeat) &&
++                                 e.u.key.scancode != SDL_SCANCODE_F1) ||
++                                e.type == EventType::MouseButtonDown || e.type == EventType::MouseWheel;
++    if (changes_device) st.last_dev = LastDevice::KeyboardMouse;
+     if (st.overlay && st.overlay->handle_event(e)) return;
+     const bool menu_blocked = st.overlay && st.overlay->blocks_game();
+-    if ((e.type == EventType::KeyDown && !(e.flags & input::kFlagRepeat)) || e.type == EventType::MouseButtonDown || e.type == EventType::MouseWheel)
+-        st.last_dev = LastDevice::KeyboardMouse;
+     switch (e.type) {
+         case EventType::Quit:
+             if (st.quit_on_close) quit_now("window closed");
+@@ -827,7 +830,8 @@ void handle_event(const input::Event& e, uint64_t now) {
+         case EventType::GamepadAdded:
+             NXLOG_I(kTag, "controller %u connected", static_cast<unsigned>(e.u.gamepad.id));
+             // a pad that replaces the one in use: the prompts follow its kind at once (without it they change at the first press)
+-            if (st.last_dev == LastDevice::Pad) st.last_pad_kind = static_cast<int>(input::gamepad_kind_of(e.u.gamepad.id));
++            if (st.last_dev == LastDevice::Pad && !nvn::n2den::active())
++                st.last_pad_kind = static_cast<int>(input::gamepad_kind_of(e.u.gamepad.id));
+             break;
+         case EventType::GamepadRemoved:
+             NXLOG_I(kTag, "controller %u disconnected", static_cast<unsigned>(e.u.gamepad.id));
+@@ -910,6 +914,49 @@ void poll_pads(uint64_t now) {
+     st.source_owner->set_pad(pf);
+ }
+ 
++void update_button_prompts(G& st, Ctx ctx) {
++    PromptInputs pin;
++    pin.requested = st.settings.prompts.style;
++    pin.label_abxy = st.settings.pad.label_abxy;
++    pin.ctx = ctx;
++    pin.settings_epoch = st.settings_epoch;
++    pin.last = nvn::n2den::active() && st.last_dev == LastDevice::None ? LastDevice::KeyboardMouse : st.last_dev;
++    pin.last_pad_kind = st.last_pad_kind;
++    input::GamepadInfo pads[1];
++    pin.connected_pad_kind = input::gamepad_list(pads, 1) > 0 ? static_cast<int>(pads[0].kind) : -1;
++    prompts_update(st.settings, pin);
++}
++
++void observe_external_pad_activity(G& st) {
++    // NVN-HLE receives input through the boot host. Track physical transitions
++    // here without giving the settings overlay another source of game input.
++    struct PadActivity { uint32_t id = 0, active = 0; };
++    static std::array<PadActivity, 8> previous{};
++    std::array<PadActivity, 8> current{};
++    input::GamepadInfo pads[8];
++    const size_t count = input::gamepad_list(pads, 8);
++    for (size_t i = 0; i < count; ++i) {
++        platform::GamepadRaw raw{};
++        if (!platform::gamepad_poll(pads[i].id, &raw)) continue;
++        uint32_t activity = (raw.buttons != 0 ? raw.buttons : raw.raw_buttons) & 0x00ffffffu;
++        for (unsigned axis = 0; axis < 6; ++axis) {
++            const int value = raw.axes[axis];
++            const int threshold = axis < 4 ? 20000 : 12000;
++            if (value > threshold || value < -threshold) activity |= 1u << (24 + axis);
++        }
++        current[i] = {pads[i].id, activity};
++        const auto earlier = std::find_if(previous.begin(), previous.end(), [&](const PadActivity& pad) {
++            return pad.id == pads[i].id;
++        });
++        if ((activity & ~(earlier == previous.end() ? 0u : earlier->active)) != 0) {
++            st.last_dev = LastDevice::Pad;
++            st.last_pad_kind = static_cast<int>(pads[i].kind);
++        }
++    }
++    previous = current;
++    if (!count && st.last_dev == LastDevice::Pad) st.last_dev = LastDevice::KeyboardMouse;
++}
++
+ // set while update_hook runs: keyboard_service stays out of it
+ thread_local bool t_in_update = false;
+ 
+@@ -1045,18 +1092,7 @@ int update_hook(::Ctx*, uint64_t, void*) {
+     else ctx = gf.play_ctx;
+     st.engine->set_context(ctx, now);
+ 
+-    {   // button prompts: the style that shows, and the icon textures behind it
+-        PromptInputs pin;
+-        pin.requested = st.settings.prompts.style;
+-        pin.label_abxy = st.settings.pad.label_abxy;
+-        pin.ctx = ctx;
+-        pin.settings_epoch = st.settings_epoch;
+-        pin.last = st.last_dev;
+-        pin.last_pad_kind = st.last_pad_kind;
+-        input::GamepadInfo pads[1];
+-        pin.connected_pad_kind = input::gamepad_list(pads, 1) > 0 ? static_cast<int>(pads[0].kind) : -1;
+-        prompts_update(st.settings, pin);
+-    }
++    update_button_prompts(st, ctx);
+ 
+     const bool overlay_visible = st.overlay && st.overlay->blocks_game();
+     if (overlay_visible && !st.overlay_was_visible) st.engine->release_all(now);
+@@ -1195,6 +1231,10 @@ void keyboard_service() {
+         const bool overlay_blocks = swkbd || (st.overlay && st.overlay->blocks_game());
+         platform::set_cursor_visible(!should_autohide_fullscreen_cursor(now, overlay_blocks));
+     }
++    if (nvn::n2den::active()) {
++        observe_external_pad_activity(st);
++        update_button_prompts(st, st.engine ? st.engine->context() : Ctx::Menu);
++    }
+     if (swkbd) {
+         poll_pads(now);
+         nvn::present_last_frame_again();
+@@ -1714,6 +1754,24 @@ LivePadConfig live_pad_config() {
+     return c;
+ }
+ 
++uint64_t external_pad_buttons(const platform::GamepadRaw& raw) {
++    G& st = g();
++    PadSettings pad;
++    {
++        std::lock_guard<std::mutex> lock(st.mu);
++        pad = st.settings.pad;
++    }
++    if (raw.buttons || !raw.raw_buttons) return map_pad_buttons(raw, pad);
++
++    // Preserve the boot host's fallback for devices that only supply joystick buttons.
++    constexpr int raw_to_sdl[] = {0, 1, 2, 3, 9, 10, 4, 6, 7, 8, -1, 11, 12, 13, 14};
++    auto mapped = raw;
++    for (int src = 0; src < static_cast<int>(std::size(raw_to_sdl)); ++src) {
++        if (raw_to_sdl[src] >= 0 && (raw.raw_buttons & (1u << src))) mapped.buttons |= 1u << raw_to_sdl[src];
++    }
++    return map_pad_buttons(mapped, pad);
++}
++
+ uint64_t note_external_pad(uint64_t buttons, int lx, int ly, int rx, int ry) {
+     G& st = g();
+     st.ext_pad_buttons.store(buttons, std::memory_order_relaxed);
+diff --git a/third_party/fefw-recomp/runtime/src/gfx/play/play_ui.cpp b/third_party/fefw-recomp/runtime/src/gfx/play/play_ui.cpp
+index c5593e1..6bda051 100644
+--- a/third_party/fefw-recomp/runtime/src/gfx/play/play_ui.cpp
++++ b/third_party/fefw-recomp/runtime/src/gfx/play/play_ui.cpp
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // Play mode settings menu: two-pane card-row UI (left option cards, right live description & status),
+-// bilingual Simplified Chinese / English, with XC2 Aegis Deep Ocean + Emerald / Gold styling.
++// Bilingual Simplified Chinese / English, with the Monado Next charcoal, red and blue palette.
+ //
+ // Two-pane card-row interaction & layout adapted from totk-pc-recomp (runtime/ui/option_rows.cpp & menu.cpp,
+ // MIT License, https://github.com/valentderah/totk-pc-recomp) and SavageWindRecomp (MIT License).
+@@ -13,6 +13,10 @@
+ #include <cstdint>
+ #include <cstdio>
+ #include <cstring>
++#include <cstdlib>
++#include <filesystem>
++#include <fstream>
++#include <sstream>
+ #include <string>
+ #include <vector>
+ 
+@@ -35,6 +39,7 @@
+ #include "nxrt/platform.h"
+ #include "play_game.h"
+ #include "play_hints.h"
++#include "prompt_resolve.h"
+ 
+ namespace nxrt::play {
+ 
+@@ -42,17 +47,17 @@ namespace {
+ 
+ namespace hid = nxrt::hid;
+ 
+-// ---- XC2 Aegis palette --------------------------------------------------------------------------------------------------------------
+-const ImVec4 kGold(0.94f, 0.78f, 0.36f, 1.0f);
+-const ImVec4 kEmerald(0.28f, 0.86f, 0.76f, 1.0f);
++// ---- Monado Next palette --------------------------------------------------------------------------------------------------------------
++const ImVec4 kBlue(0.47f, 0.78f, 1.00f, 1.0f);
++const ImVec4 kSky(0.57f, 0.82f, 1.00f, 1.0f);
+ const ImVec4 kOrange(0.95f, 0.64f, 0.28f, 1.0f);
+ const ImVec4 kDimText(0.60f, 0.68f, 0.76f, 1.0f);
+-const ImVec4 kPressed(0.18f, 0.56f, 0.46f, 1.0f);
+-const ImVec4 kReleased(0.14f, 0.20f, 0.28f, 1.0f);
++const ImVec4 kPressed(0.68f, 0.19f, 0.29f, 1.0f);
++const ImVec4 kReleased(0.15f, 0.17f, 0.20f, 1.0f);
+ 
+-const ImU32 kColGold = IM_COL32(240, 198, 92, 255);
+-const ImU32 kColGoldLine = IM_COL32(240, 198, 92, 115);
+-const ImU32 kColEmerald = IM_COL32(72, 220, 194, 255);
++const ImU32 kColBlue = IM_COL32(120, 199, 255, 255);
++const ImU32 kColBlueLine = IM_COL32(120, 199, 255, 115);
++const ImU32 kColSky = IM_COL32(120, 199, 255, 255);
+ const ImU32 kColOrange = IM_COL32(242, 168, 78, 255);
+ const ImU32 kColWhite = IM_COL32(242, 246, 250, 255);
+ const ImU32 kColDim = IM_COL32(150, 170, 190, 255);
+@@ -203,7 +208,22 @@ constexpr SwitchButton kSwitchButtons[] = {
+ constexpr int kSwitchButtonCount = static_cast<int>(sizeof kSwitchButtons / sizeof kSwitchButtons[0]);
+ 
+ // ---- Working state ------------------------------------------------------------------------------------------------------------------
++struct NvnOptions {
++    std::string resolution, upscaler = "console", model = "K", filter = "bilinear", sync = "mailbox";
++};
++
++NvnOptions load_nvn_options() {
++    return {
++        config_get_str("am", "resolution", ""),
++        config_get_str("nvnhle", "upscaler", "console"),
++        config_get_str("nvnhle", "dlss_model", "K"),
++        config_get_str("nvnhle", "window_filter", "bilinear"),
++        config_get_str("nvnhle", "vsync", "mailbox"),
++    };
++}
++
+ struct Page {
++    NvnOptions nvnhle;
+     bool loaded = false;
+     bool dirty = false;
+     Settings edit;
+@@ -305,6 +325,27 @@ void apply_now(UiHost& host, Page& p) {
+     stop_rebind(host, p);
+     p.edit.fps = host.settings().fps;
+     sanitize(p.edit);
++    if (nvn::n2den::active()) {
++        const auto saved = load_nvn_options();
++        std::vector<ConfigWrite> changes;
++        const auto add = [&](const char* section, const char* key, const std::string& before, const std::string& after) {
++            if (before != after) changes.push_back({section, key, after});
++        };
++        add("am", "resolution", saved.resolution, p.nvnhle.resolution);
++        add("nvnhle", "upscaler", saved.upscaler, p.nvnhle.upscaler);
++        add("nvnhle", "dlss_model", saved.model, p.nvnhle.model);
++        add("nvnhle", "window_filter", saved.filter, p.nvnhle.filter);
++        add("nvnhle", "vsync", saved.sync, p.nvnhle.sync);
++        std::string error;
++        if (!config_write(changes, &error)) {
++            set_notice(p, error, true);
++            return;
++        }
++        if (saved.filter != p.nvnhle.filter)
++            nvn::n2den::set_setting("scaling_filter", p.nvnhle.filter.c_str());
++        // The bundled renderer consumes the output target at boot.
++        p.edit.game3d = host.settings().game3d;
++    }
+     host.apply(p.edit);
+     p.dirty = false;
+     set_notice(p, tr("设置已应用并保存", "Settings applied and saved"), false);
+@@ -313,6 +354,7 @@ void apply_now(UiHost& host, Page& p) {
+ void revert_to_saved(UiHost& host, Page& p) {
+     stop_rebind(host, p);
+     p.edit = host.settings();
++    p.nvnhle = load_nvn_options();
+     p.edit.fps = host.settings().fps;
+     extras::set_picture_live(p.edit.extras.picture);
+     refresh_out_text(p);
+@@ -323,6 +365,7 @@ void revert_to_saved(UiHost& host, Page& p) {
+ void load_factory(UiHost& host, Page& p) {
+     stop_rebind(host, p);
+     p.edit = host.factory();
++    p.nvnhle = NvnOptions{};
+     p.edit.fps = host.settings().fps;
+     extras::set_picture_live(p.edit.extras.picture);
+     refresh_out_text(p);
+@@ -547,25 +590,26 @@ void pane_end(const LiveStatus& live) {
+     avail.y = std::max(px(120.0f), avail.y - g_pane.bottom_reserve);
+     const float gap = px(22.0f);
+     ImGui::GetWindowDrawList()->AddLine(ImVec2(p.x + gap * 0.5f, p.y + px(4.0f)),
+-                                        ImVec2(p.x + gap * 0.5f, p.y + avail.y - px(4.0f)), kColGoldLine, 1.0f);
++                                        ImVec2(p.x + gap * 0.5f, p.y + avail.y - px(4.0f)), kColBlueLine, 1.0f);
+ 
+     ImGui::SetCursorScreenPos(ImVec2(p.x + gap, p.y));
+     ImGui::BeginChild("##desc_pane", ImVec2(0.0f, avail.y), 0, ImGuiWindowFlags_NoNav);
+ 
+     // Top: Option explanation card
+-    const float status_h = px(184.0f);
++    const bool nvnhle = nvn::n2den::active();
++    const float status_h = px(nvnhle ? 120.0f : 184.0f);
+     const float desc_h = std::max(px(100.0f), avail.y - status_h - px(12.0f));
+     {
+         const ImVec2 cp = ImGui::GetCursorScreenPos();
+         const float cw = ImGui::GetContentRegionAvail().x;
+         ImDrawList* dl = ImGui::GetWindowDrawList();
+-        dl->AddRectFilled(cp, ImVec2(cp.x + cw, cp.y + desc_h), IM_COL32(8, 16, 28, 150), px(10.0f));
+-        dl->AddRect(cp, ImVec2(cp.x + cw, cp.y + desc_h), IM_COL32(60, 125, 145, 95), px(10.0f), 0, 1.0f);
++        dl->AddRectFilled(cp, ImVec2(cp.x + cw, cp.y + desc_h), IM_COL32(23, 25, 30, 255), px(10.0f));
++        dl->AddRect(cp, ImVec2(cp.x + cw, cp.y + desc_h), IM_COL32(62, 66, 77, 255), px(10.0f), 0, 1.0f);
+         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(px(14.0f), px(12.0f)));
+         ImGui::BeginChild("##desc_inner", ImVec2(cw, desc_h), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoNav);
+         ImGui::PopStyleVar();
+         if (g_pane.shown.valid) {
+-            ImGui::PushStyleColor(ImGuiCol_Text, kGold);
++            ImGui::PushStyleColor(ImGuiCol_Text, kBlue);
+             ImGui::TextWrapped("%s", g_pane.shown.title.c_str());
+             ImGui::PopStyleColor();
+             if (g_pane.shown.restart) {
+@@ -573,7 +617,7 @@ void pane_end(const LiveStatus& live) {
+                 ImGui::TextUnformatted(tr("● 需重启游戏后生效", "● Applies after restart"));
+                 ImGui::PopStyleColor();
+             } else if (g_pane.shown.live) {
+-                ImGui::PushStyleColor(ImGuiCol_Text, kEmerald);
++                ImGui::PushStyleColor(ImGuiCol_Text, kSky);
+                 ImGui::TextUnformatted(tr("● 修改后实时生效", "● Applies live"));
+                 ImGui::PopStyleColor();
+             }
+@@ -595,48 +639,53 @@ void pane_end(const LiveStatus& live) {
+         const float cw = ImGui::GetContentRegionAvail().x;
+         const float ch = std::max(px(110.0f), ImGui::GetContentRegionAvail().y);
+         ImDrawList* dl = ImGui::GetWindowDrawList();
+-        dl->AddRectFilled(cp, ImVec2(cp.x + cw, cp.y + ch), IM_COL32(8, 16, 28, 165), px(10.0f));
+-        dl->AddRect(cp, ImVec2(cp.x + cw, cp.y + ch), IM_COL32(72, 220, 194, 80), px(10.0f), 0, 1.0f);
++        dl->AddRectFilled(cp, ImVec2(cp.x + cw, cp.y + ch), IM_COL32(23, 25, 30, 255), px(10.0f));
++        dl->AddRect(cp, ImVec2(cp.x + cw, cp.y + ch), IM_COL32(120, 199, 255, 80), px(10.0f), 0, 1.0f);
+         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(px(14.0f), px(10.0f)));
+         ImGui::BeginChild("##status_inner", ImVec2(cw, ch), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoNav);
+         ImGui::PopStyleVar();
+ 
+-        ImGui::PushStyleColor(ImGuiCol_Text, kEmerald);
+-        ImGui::TextUnformatted(tr("实时运行状态", "Live Status"));
++        ImGui::PushStyleColor(ImGuiCol_Text, kSky);
++        ImGui::TextUnformatted(nvnhle ? tr("当前显示", "Current display") : tr("实时运行状态", "Live Status"));
+         ImGui::PopStyleColor();
+         ImGui::Separator();
+-        ImGui::Text("%s: %d x %d  (%.1f fps)", tr("画面", "Output"), live.width, live.height, live.fps);
+-        ImGui::Text("%s: %.1f Hz  |  %s", tr("显示器", "Display"), live.refresh_hz, cstr(live.present_mode));
+-        const extras::HdrState hs = extras::hdr_state();
+-        ImGui::Text("HDR: %s  (%s)", hs.scene_hdr ? tr("开", "On") : tr("关", "Off"), extras::output_kind_name(hs.output));
+-        const nvn::DlssLiveInfo dli = nvn::dlss_live_info();
+-        const char* up_txt = !dli.active_name.empty() ? dli.active_name.c_str()
+-                           : (!dli.upscaler.empty() ? dli.upscaler.c_str() : "-");
+-        ImGui::Text("%s: %s", tr("3D 超分", "3D Upscaler"), up_txt);
+-        const nvn::VramLiveInfo vli = nvn::vram_live_info();
+-        if (vli.vram_total_mb > 0) {
+-            if (vli.budget_live) {
+-                ImGui::Text("VRAM: %llu / %llu MiB  (%s %llu / %llu MiB%s)",
+-                            static_cast<unsigned long long>(vli.vram_used_mb),
+-                            static_cast<unsigned long long>(vli.vram_total_mb),
+-                            tr("拷贝池", "Copies"),
+-                            static_cast<unsigned long long>(vli.pool_copy_mb),
+-                            static_cast<unsigned long long>(vli.pool_cap_mb),
+-                            vli.capture_on ? ", capture" : "");
+-            } else {
+-                ImGui::Text("VRAM: %llu MiB  (%s %llu / %llu MiB%s)",
+-                            static_cast<unsigned long long>(vli.vram_total_mb),
+-                            tr("拷贝池", "Copies"),
+-                            static_cast<unsigned long long>(vli.pool_copy_mb),
+-                            static_cast<unsigned long long>(vli.pool_cap_mb),
+-                            vli.capture_on ? ", capture" : "");
++        if (nvnhle) {
++            ImGui::Text("%s: %d x %d", tr("窗口", "Window"), live.width, live.height);
++            if (live.refresh_hz > 0.0f) ImGui::Text("%s: %.0f Hz", tr("刷新率", "Refresh rate"), live.refresh_hz);
++        } else {
++            ImGui::Text("%s: %d x %d  (%.1f fps)", tr("画面", "Output"), live.width, live.height, live.fps);
++            ImGui::Text("%s: %.1f Hz  |  %s", tr("显示器", "Display"), live.refresh_hz, cstr(live.present_mode));
++            const extras::HdrState hs = extras::hdr_state();
++            ImGui::Text("HDR: %s  (%s)", hs.scene_hdr ? tr("开", "On") : tr("关", "Off"), extras::output_kind_name(hs.output));
++            const nvn::DlssLiveInfo dli = nvn::dlss_live_info();
++            const char* up_txt = !dli.active_name.empty() ? dli.active_name.c_str()
++                               : (!dli.upscaler.empty() ? dli.upscaler.c_str() : "-");
++            ImGui::Text("%s: %s", tr("3D 超分", "3D Upscaler"), up_txt);
++            const nvn::VramLiveInfo vli = nvn::vram_live_info();
++            if (vli.vram_total_mb > 0) {
++                if (vli.budget_live) {
++                    ImGui::Text("VRAM: %llu / %llu MiB  (%s %llu / %llu MiB%s)",
++                                static_cast<unsigned long long>(vli.vram_used_mb),
++                                static_cast<unsigned long long>(vli.vram_total_mb),
++                                tr("拷贝池", "Copies"),
++                                static_cast<unsigned long long>(vli.pool_copy_mb),
++                                static_cast<unsigned long long>(vli.pool_cap_mb),
++                                vli.capture_on ? ", capture" : "");
++                } else {
++                    ImGui::Text("VRAM: %llu MiB  (%s %llu / %llu MiB%s)",
++                                static_cast<unsigned long long>(vli.vram_total_mb),
++                                tr("拷贝池", "Copies"),
++                                static_cast<unsigned long long>(vli.pool_copy_mb),
++                                static_cast<unsigned long long>(vli.pool_cap_mb),
++                                vli.capture_on ? ", capture" : "");
++                }
+             }
++            const int backlog = gfx::shader_backlog();
++            if (backlog > 0) ImGui::TextColored(kOrange, "%s: %d", tr("后台着色器编译剩余", "Shaders left"), backlog);
++            else ImGui::TextColored(kDimText, "%s", tr("着色器缓存已就绪", "Shader cache ready"));
+         }
+-        const int backlog = gfx::shader_backlog();
+-        if (backlog > 0) ImGui::TextColored(kOrange, "%s: %d", tr("后台着色器编译剩余", "Shaders left"), backlog);
+-        else ImGui::TextColored(kDimText, "%s", tr("着色器缓存已就绪", "Shader cache ready"));
+         if (live.pads > 0) ImGui::TextColored(kDimText, "%s: %s", tr("手柄", "Pad"), live.pad_name.c_str());
+-        else ImGui::TextColored(kDimText, "%s", tr("手柄: 未连接 (键鼠模式)", "Pad: None (KB/Mouse)"));
++        else ImGui::TextColored(kDimText, "%s", tr("未连接手柄", "No controller connected"));
+ 
+         ImGui::EndChild();
+     }
+@@ -648,13 +697,13 @@ void pane_end(const LiveStatus& live) {
+ void card_group(const char* zh, const char* en) {
+     ImGui::Spacing();
+     const char* title = tr(zh, en);
+-    ImGui::PushStyleColor(ImGuiCol_Text, kGold);
++    ImGui::PushStyleColor(ImGuiCol_Text, kBlue);
+     ImGui::TextUnformatted(title);
+     ImGui::PopStyleColor();
+     const ImVec2 p = ImGui::GetCursorScreenPos();
+     const float w = ImGui::GetContentRegionAvail().x;
+     ImGui::GetWindowDrawList()->AddLine(ImVec2(p.x, p.y - px(2.0f)), ImVec2(p.x + w, p.y - px(2.0f)),
+-                                        IM_COL32(240, 198, 92, 90), 1.0f);
++                                        IM_COL32(120, 199, 255, 90), 1.0f);
+     ImGui::Dummy(ImVec2(0.0f, px(2.0f)));
+ }
+ 
+@@ -727,10 +776,10 @@ int draw_card_raw(const char* id, const char* label, const char* value, const ch
+     const float pad = px(15.0f);
+     const bool hi = hov || foc;
+ 
+-    const ImU32 bg = disabled ? IM_COL32(10, 16, 26, 95)
+-                              : hi ? IM_COL32(28, 78, 92, 130) : IM_COL32(10, 20, 34, 155);
++    const ImU32 bg = disabled ? IM_COL32(27, 29, 34, 155)
++                              : hi ? IM_COL32(66, 33, 42, 255) : IM_COL32(30, 32, 38, 255);
+     const ImU32 brd = disabled ? IM_COL32(80, 95, 110, 45)
+-                               : hi ? kColGold : IM_COL32(72, 145, 168, 70);
++                               : hi ? kColBlue : IM_COL32(62, 66, 77, 255);
+     dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), bg, r);
+     dl->AddRect(p, ImVec2(p.x + w, p.y + h), brd, r, 0, hi ? 1.8f : 1.0f);
+ 
+@@ -743,7 +792,7 @@ int draw_card_raw(const char* id, const char* label, const char* value, const ch
+         dl->AddRectFilled(ImVec2(bx0, by), ImVec2(bx1, by + px(2.5f)), IM_COL32(255, 255, 255, 28), px(2.0f));
+         if (t > 0.001f)
+             dl->AddRectFilled(ImVec2(bx0, by), ImVec2(bx0 + (bx1 - bx0) * t, by + px(2.5f)),
+-                              hi ? kColGold : kColEmerald, px(2.0f));
++                              hi ? kColBlue : kColSky, px(2.0f));
+     }
+ 
+     const float ty = p.y + ((restart || live) ? fs * 0.28f : (h - fs) * 0.5f);
+@@ -757,7 +806,7 @@ int draw_card_raw(const char* id, const char* label, const char* value, const ch
+         const float val_w = ImGui::CalcTextSize(value).x;
+         const float rx = right - aw;
+         const float lx = rx - agap - val_w - agap - aw;
+-        const ImU32 ac = disabled ? kColGrey : hi ? kColGold : IM_COL32(150, 185, 200, 220);
++        const ImU32 ac = disabled ? kColGrey : hi ? kColBlue : IM_COL32(182, 193, 211, 225);
+         dl->AddTriangleFilled(ImVec2(lx, cy), ImVec2(lx + aw, cy - aw * 0.8f), ImVec2(lx + aw, cy + aw * 0.8f), ac);
+         dl->AddTriangleFilled(ImVec2(rx + aw, cy), ImVec2(rx, cy - aw * 0.8f), ImVec2(rx, cy + aw * 0.8f), ac);
+         if (clicked && !disabled) {
+@@ -770,7 +819,7 @@ int draw_card_raw(const char* id, const char* label, const char* value, const ch
+ 
+     if (value && value[0]) {
+         const float vw = ImGui::CalcTextSize(value).x;
+-        const ImU32 vc = disabled ? kColGrey : accent_val ? kColEmerald : kColWhite;
++        const ImU32 vc = disabled ? kColGrey : accent_val ? kColSky : kColWhite;
+         dl->AddText(ImVec2(right - vw, ty), vc, value);
+     }
+ 
+@@ -903,7 +952,7 @@ void tab_display(const LiveStatus& live, Page& p, float bottom_h) {
+     pane_begin("tab_display", bottom_h);
+ 
+     card_group("窗口与输出", "Window & Output");
+-    {   // the output resolution: what the game renders its final picture at (and is told its TV is, [am] resolution); the upscaler
++    if (!nvn::n2den::active()) {   // the output resolution: what the game renders its final picture at (and is told its TV is, [am] resolution); the upscaler
+         // modes on the Graphics page are shares of it. Not the window: a 4K output in a smaller window is scaled down to it.
+         static constexpr int kOutH[] = {1080, 1440, 2160};
+         static constexpr const char* kOutZh[] = {"1920x1080 (1080p)", "2560x1440 (1440p)", "3840x2160 (4K)"};
+@@ -976,6 +1025,10 @@ void tab_display(const LiveStatus& live, Page& p, float bottom_h) {
+         mark(p);
+     }
+ 
++    if (nvn::n2den::active()) {
++        pane_end(live);
++        return;
++    }
+     card_group("帧率与同步", "Frame Rate & Sync");
+     if (!nvn::n2den::active() && card_toggle("vsync", "垂直同步 (VSync)", "VSync",
+                     "开启（推荐）：使用 FIFO 呈现模式，消除画面撕裂并防止 AMD 显卡交换链竞态。关闭：使用 Immediate 模式以获得最低延迟。",
+@@ -1036,72 +1089,98 @@ void tab_display(const LiveStatus& live, Page& p, float bottom_h) {
+ }
+ 
+ // ---- Tab 1: Graphics ----------------------------------------------------------------------------------------------------------------
+-// The graphics page while NVN-HLE draws the game (--nvn n2den): its own upscaler, DLSS model, window scaler and VSync, saved
+-// to [nvnhle] in nxrt.ini at once. The runtime renderer's options (render scale, FSR 2-4, colour grading, HDR, textures) do
+-// not reach NVN-HLE and are not shown.
+-int nvnhle_index(const char* key, const char* fallback, const char* const* keys, int n) {
+-    std::string v = config_get_str("nvnhle", key, fallback);
+-    for (char& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+-    for (int i = 0; i < n; ++i) {
+-        std::string k = keys[i];
+-        for (char& c : k) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+-        if (v == k) return i;
+-    }
+-    return 0;
++// Preset values come from the launcher catalogue passed to the game at start.
++struct GraphicsPreset {
++    std::string name, resolution, filter;
++};
++
++const std::vector<GraphicsPreset>& graphics_presets() {
++    static const std::vector<GraphicsPreset> presets = [] {
++        std::vector<GraphicsPreset> result;
++        const wchar_t* path = _wgetenv(L"MONADO_NEXT_GRAPHICS_PRESETS");
++        if (!path || !*path) return result;
++        std::ifstream input{std::filesystem::path(path)};
++        for (std::string line; std::getline(input, line);) {
++            std::istringstream row(line);
++            GraphicsPreset preset;
++            std::string width, height;
++            if (std::getline(row, preset.name, '\t') && std::getline(row, width, '\t') &&
++                std::getline(row, height, '\t') && std::getline(row, preset.filter, '\t') &&
++                !preset.name.empty() && !width.empty() && !height.empty() && !preset.filter.empty()) {
++                preset.resolution = width + "x" + height;
++                result.push_back(std::move(preset));
++            }
++        }
++        return result;
++    }();
++    return presets;
+ }
+ 
+-void nvnhle_save(const char* key, const char* value) {
+-    std::string err;
+-    if (!config_write("nvnhle", key, value, &err)) NXLOG_W("play", "cannot save [nvnhle] %s to nxrt.ini: %s", key, err.c_str());
+-    else NXLOG_I("play", "[nvnhle] %s -> %s saved to nxrt.ini", key, value);
++void graphics_choice(Page& p, const char* id, const char* label, const char* description,
++                     std::string& value, std::initializer_list<const char*> choices,
++                     std::initializer_list<const char*> labels, bool restart) {
++    std::vector<std::string> keys(choices.begin(), choices.end()), names(labels.begin(), labels.end());
++    auto found = std::find_if(keys.begin(), keys.end(), [&](const std::string& key) {
++        return _stricmp(key.c_str(), value.c_str()) == 0;
++    });
++    int index = static_cast<int>(found - keys.begin());
++    if (found == keys.end()) {
++        keys.push_back(value);
++        names.push_back(value);
++    }
++    if (card_choice_vec(id, label, label, description, description, &index, names, restart)) {
++        value = keys[index];
++        mark(p);
++    }
+ }
+ 
+-void tab_graphics_nvnhle() {
+-    static const char* const kUpKeys[] = {"console", "dlss", "fsr1", "off"};
+-    static const char* const kUpZh[] = {"主机原版 (游戏自带 DLSS)", "DLSS (替换全部超分)", "FSR 1", "关闭 (双线性)"};
+-    static const char* const kUpEn[] = {"Console (the game's own DLSS)", "DLSS (replaces every upscaler)", "FSR 1", "Off (bilinear)"};
+-    static const char* const kModelKeys[] = {"K", "J", "L", "M", "default"};
+-    static const char* const kModelZh[] = {"K (Transformer，推荐)", "J", "L", "M", "驱动默认"};
+-    static const char* const kModelEn[] = {"K (transformer, recommended)", "J", "L", "M", "Driver default"};
+-    static const char* const kFilterKeys[] = {"bilinear", "bicubic", "lanczos", "fsr", "sgsr", "area"};
+-    static const char* const kFilterNames[] = {"Bilinear", "Bicubic", "Lanczos", "AMD FSR 1", "Snapdragon GSR", "Area"};
+-    static const char* const kFilterSetting[] = {"Bilinear", "Bicubic", "Lanczos", "Fsr", "Sgsr", "Area"};
+-    static const char* const kVsyncKeys[] = {"mailbox", "fifo", "immediate"};
+-    static const char* const kVsyncZh[] = {"Mailbox (低延迟，无撕裂)", "FIFO (开启)", "Immediate (关闭)"};
+-    static const char* const kVsyncEn[] = {"Mailbox (low latency, no tearing)", "FIFO (on)", "Immediate (off)"};
+-    static int up = nvnhle_index("upscaler", "console", kUpKeys, 4);
+-    static int model = nvnhle_index("dlss_model", "K", kModelKeys, 5);
+-    static int filter = nvnhle_index("window_filter", "bilinear", kFilterKeys, 6);
+-    static int vsync = nvnhle_index("vsync", "mailbox", kVsyncKeys, 3);
+-
+-    card_group("NVN-HLE 超分与呈现", "NVN-HLE Upscaling & Presentation");
+-    ImGui::TextDisabled("%s", tr("NVN-HLE 绘制游戏画面：以下选项立即保存，标注「重启」的在下次启动时生效。",
+-                                 "NVN-HLE draws the game: these save at once; the ones marked restart apply at the next start."));
+-    if (card_choice("nh_up", "超分器", "Upscaler",
+-                    "主机原版：游戏自己的 DLSS 调用在真正的 DLSS 上运行（推荐）。DLSS：同时替换游戏的其他超分网络。FSR 1 / 关闭：不用 DLSS。",
+-                    "Console: the game's own DLSS calls run on real DLSS (recommended). DLSS: also replaces the game's other upscaling "
+-                    "networks. FSR 1 / Off: no DLSS.",
+-                    &up, kUpZh, kUpEn, 4, true)) {
+-        nvnhle_save("upscaler", kUpKeys[up]);
+-    }
+-    if (card_choice("nh_model", "DLSS 模型", "DLSS model",
+-                    "DLSS 使用的 AI 模型。K 是 Transformer 模型，画质最好；J 拖影更少但更闪。",
+-                    "Which AI model DLSS uses. K is the transformer model and looks best; J ghosts less but flickers more.",
+-                    &model, kModelZh, kModelEn, 5, true)) {
+-        nvnhle_save("dlss_model", kModelKeys[model]);
+-    }
+-    if (card_choice("nh_filter", "窗口缩放", "Window scaler",
+-                    "游戏画面与窗口大小不同时使用的缩放方式（实时生效）。",
+-                    "How the game's picture is fitted to the window when their sizes differ (applies live).",
+-                    &filter, kFilterNames, kFilterNames, 6, false, true)) {
+-        nvnhle_save("window_filter", kFilterKeys[filter]);
+-        nvn::n2den::set_setting("scaling_filter", kFilterSetting[filter]);
+-    }
+-    if (card_choice("nh_vsync", "垂直同步", "VSync",
+-                    "Mailbox：无撕裂且延迟低（推荐）。FIFO：传统垂直同步。Immediate：关闭，延迟最低但会撕裂。",
+-                    "Mailbox: no tearing and low latency (recommended). FIFO: classic VSync. Immediate: off, lowest latency, tears.",
+-                    &vsync, kVsyncZh, kVsyncEn, 3, true)) {
+-        nvnhle_save("vsync", kVsyncKeys[vsync]);
++void tab_graphics_nvnhle(Page& p) {
++    auto& options = p.nvnhle;
++    const auto& presets = graphics_presets();
++    card_group("画质与显示", "Image quality");
++    if (!presets.empty()) {
++        std::vector<std::string> labels{"Custom"};
++        int index = 0;
++        for (const auto& preset : presets) {
++            labels.push_back(preset.name);
++            if (options.resolution == preset.resolution && _stricmp(options.filter.c_str(), preset.filter.c_str()) == 0)
++                index = static_cast<int>(labels.size()) - 1;
++        }
++        if (card_choice_vec("monado_preset", "画质预设", "Quality preset",
++                            "同时设置输出目标和窗口缩放。", "Set the output target and window scaling together.",
++                            &index, labels, true) && index > 0) {
++            options.resolution = presets[index - 1].resolution;
++            options.filter = presets[index - 1].filter;
++            mark(p);
++        }
++    }
++    graphics_choice(p, "monado_resolution", "Target resolution",
++                    "Requested output size. The game can adjust its internal resolution.",
++                    options.resolution, {"", "1280x720", "1920x1080", "2560x1440", "3840x2160"},
++                    {"Game default", "720p", "1080p", "1440p", "4K"}, true);
++    graphics_choice(p, "nh_up", "Image upscaling",
++                    "Balance image detail and speed. DLSS Super Resolution requires a GeForce RTX GPU.",
++                    options.upscaler, {"console", "dlss", "fsr1", "off"},
++                    {"Automatic", "NVIDIA DLSS", "AMD FSR 1", "Basic scaling"}, true);
++
++    static bool advanced = false;
++    card_toggle("monado_advanced", "高级画质", "Advanced graphics",
++                "显示高级缩放与同步选项。", "Show resizing, screen refresh and DLSS model options.", &advanced);
++    if (!advanced) return;
++    graphics_choice(p, "nh_vsync", "Screen refresh",
++                    "Choose how completed frames are sent to the display.",
++                    options.sync, {"mailbox", "fifo", "immediate"},
++                    {"Display the newest frame", "Standard VSync", "Show frames immediately"}, true);
++    graphics_choice(p, "nh_filter", "Window resizing",
++                    "Changes how the game image is scaled to fit the window.",
++                    options.filter, {"bilinear", "bicubic", "lanczos", "fsr", "sgsr", "area"},
++                    {"Smooth and fast", "More detail", "Sharp resizing", "Sharpen a larger window", "Lightweight sharpening",
++                     "Shrink to a smaller window"}, false);
++    if (options.upscaler == "console" || options.upscaler == "dlss") {
++        graphics_choice(p, "nh_model", "DLSS model",
++                        "Model used by DLSS Super Resolution. Preset K is the default for this port.",
++                        options.model, {"K", "J", "L", "M", "default"},
++                        {"Recommended (Preset K)", "Preset J", "Preset L", "Preset M", "Let NVIDIA choose"}, true);
+     }
+ }
+ 
+@@ -1114,7 +1193,7 @@ void tab_graphics(const LiveStatus& live, Page& p, float bottom_h) {
+ 
+     pane_begin("tab_graphics", bottom_h);
+     if (nvn::n2den::active()) {
+-        tab_graphics_nvnhle();
++        tab_graphics_nvnhle(p);
+         pane_end(live);
+         return;
+     }
+@@ -1157,7 +1236,7 @@ void tab_graphics(const LiveStatus& live, Page& p, float bottom_h) {
+         }
+         // A hint, not a gate: native 4K plus the capture's copies is what runs out of video memory first on small cards.
+         if (g3d.res_preset == 0 && render_output_height() >= 2160 && nvn::mirror_device_vram() < (10ull << 30)) {
+-            ImGui::PushStyleColor(ImGuiCol_Text, kGold);
++            ImGui::PushStyleColor(ImGuiCol_Text, kBlue);
+             ImGui::TextWrapped("%s", tr("注意：这台显卡的显存不到 10 GB，4K 会与 mirror capture 的拷贝（约 2–3.5 GiB）叠加，"
+                                         "附加内容场景最容易撑不住；较低的档位更稳。",
+                                         "This card has under 10 GB of video memory: a 4K scene stacks with the mirror capture's copies "
+@@ -1168,7 +1247,7 @@ void tab_graphics(const LiveStatus& live, Page& p, float bottom_h) {
+             // DLSS runs through Streamline, which has to be loaded before the Vulkan device: switching to it live works only when the
+             // game started with it (or with auto and the DLLs there); otherwise the choice is saved and applies at the next start.
+             if (!extras::temporal_dlss_started()) {
+-                ImGui::PushStyleColor(ImGuiCol_Text, kGold);
++                ImGui::PushStyleColor(ImGuiCol_Text, kBlue);
+                 ImGui::TextWrapped("%s", extras::temporal_dlss_available()
+                                              ? tr("DLSS 需要在启动时加载：已保存，重启游戏后生效。", "DLSS loads at start-up: saved, it applies after a restart.")
+                                              : tr("找不到 DLSS 文件：可在启动器的「设置 → 超分」中从 NVIDIA 下载。", "The DLSS files are missing: the launcher downloads them from NVIDIA (Settings, under Upscaler)."));
+@@ -1470,7 +1549,38 @@ void tab_controls(UiHost& host, const LiveStatus& live, Page& p, float bottom_h)
+ 
+     pane_begin("tab_controls", bottom_h);
+ 
+-    card_group("手柄参数设置 (应用后实时生效)", "Gamepad Tuning (Live)");
++    card_group("按钮提示", "Button guide");
++    constexpr const char* styles[] = {"Nintendo Switch", "Xbox", "PlayStation", "Keyboard and mouse", "Automatic"};
++    const auto effective = [&] {
++        PromptStyle style = p.edit.prompts.style;
++        if (style == PromptStyle::Auto && !parse_prompt_style(live.prompt_now, &style)) style = PromptStyle::Keyboard;
++        return style == PromptStyle::Auto ? PromptStyle::Keyboard : style;
++    };
++    int prompt_style = static_cast<int>(p.edit.prompts.style);
++    if (card_choice("monado_button_style", "按钮提示", "Button prompts",
++                    "自动选择最后使用的输入设备。", "Automatic follows the last keyboard or controller activity in this guide.",
++                    &prompt_style, styles, styles, kPromptStyleCount))
++        { p.edit.prompts.style = static_cast<PromptStyle>(prompt_style); mark(p); }
++    const PromptStyle show = effective();
++    const auto binding_name = [&](Btn button, const char* fallback) {
++        if (show == PromptStyle::Keyboard) {
++            InputId input;
++            return input_for_button(p.edit, Ctx::Menu, button, &input) ? input_name(input) : std::string("Unbound");
++        }
++        const std::string name = pad_button_name(show, pad, pad.label_abxy, button);
++        if (name.empty()) return std::string(fallback);
++        std::string value = name.substr(name.find('/') + 1);
++        value[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(value[0])));
++        return value;
++    };
++    const std::string confirm = binding_name(Btn::A, "A");
++    const std::string cancel = binding_name(Btn::B, "B");
++    ImGui::TextColored(kBlue, "%s", styles[static_cast<int>(show)]);
++    ImGui::Text("%s [%s]    %s [%s]", tr("确认", "Confirm"), confirm.c_str(), tr("返回", "Back"), cancel.c_str());
++    if (nvn::n2den::active())
++        ImGui::TextDisabled("%s", tr("游戏使用原版 Switch 图标。", "Game artwork uses the original Switch icons."));
++
++    card_group("手柄参数设置 (应用后实时生效)", "Controller tuning");
+     if (card_toggle("abxy_lbl", "按键按标识映射 (Xbox A = Switch A)", "Buttons by label (A=A)",
+                     "开启：Xbox 手柄下键 A 对应 Switch A（确认）、右键 B 对应取消。关闭：按任天堂物理位置，右键对应 A（确认）、下键对应 B（取消）。",
+                     "On: Xbox bottom A acts as Switch A. Off: Nintendo positional layout (east button = Switch A).",
+@@ -1764,20 +1874,20 @@ void draw_category_tabs(Page& p) {
+             g_pane.shown.valid = false;
+             g_pane.focus_first = true;
+         }
+-        const ImU32 bg = sel ? IM_COL32(28, 86, 102, 235)
+-                             : (hov || foc) ? IM_COL32(24, 64, 82, 195) : IM_COL32(12, 24, 40, 175);
++        const ImU32 bg = sel ? IM_COL32(110, 34, 51, 255)
++                             : (hov || foc) ? IM_COL32(66, 33, 42, 255) : IM_COL32(35, 38, 45, 255);
+         dl->AddRectFilled(pos, ImVec2(pos.x + btn_w, pos.y + btn_h), bg, px(8.0f));
+         if (sel) {
+-            dl->AddRect(pos, ImVec2(pos.x + btn_w, pos.y + btn_h), kColGold, px(8.0f), 0, 1.5f);
++            dl->AddRect(pos, ImVec2(pos.x + btn_w, pos.y + btn_h), kColBlue, px(8.0f), 0, 1.5f);
+             dl->AddRectFilled(ImVec2(pos.x + px(14.0f), pos.y + btn_h - px(3.0f)),
+-                              ImVec2(pos.x + btn_w - px(14.0f), pos.y + btn_h), kColGold, px(2.0f));
++                              ImVec2(pos.x + btn_w - px(14.0f), pos.y + btn_h), kColBlue, px(2.0f));
+         } else {
+-            dl->AddRect(pos, ImVec2(pos.x + btn_w, pos.y + btn_h), IM_COL32(65, 130, 150, 65), px(8.0f), 0, 1.0f);
++            dl->AddRect(pos, ImVec2(pos.x + btn_w, pos.y + btn_h), IM_COL32(62, 66, 77, 255), px(8.0f), 0, 1.0f);
+         }
+         const char* lbl = tr(kTabs[i].zh, kTabs[i].en);
+         const ImVec2 ts = ImGui::CalcTextSize(lbl);
+         dl->AddText(ImVec2(pos.x + (btn_w - ts.x) * 0.5f, pos.y + (btn_h - ts.y) * 0.5f),
+-                    sel ? kColGold : kColWhite, lbl);
++                    sel ? kColBlue : kColWhite, lbl);
+     }
+ 
+     // L1 / R1 gamepad shoulder buttons switch tabs cleanly
+@@ -1804,6 +1914,8 @@ void draw_settings_page(UiHost& host) {
+     last_frame = frame;
+     if (!p.loaded) {
+         p.edit = host.settings();
++        p.nvnhle = load_nvn_options();
++        if (nvn::n2den::active()) p.active_tab = 1;
+         p.edit.fps = host.settings().fps;
+         g_zh = (p.edit.fps.menu_lang != "en");
+         refresh_out_text(p);
+@@ -1830,8 +1942,8 @@ void draw_settings_page(UiHost& host) {
+ 
+     const bool was_dirty = p.dirty;
+     if (was_dirty) {
+-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.50f, 0.46f, 1.0f));
+-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.18f, 0.64f, 0.58f, 1.0f));
++        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.68f, 0.19f, 0.29f, 1.0f));
++        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.79f, 0.24f, 0.35f, 1.0f));
+     }
+     if (ImGui::Button(tr("应用并保存", "Apply & Save"), ImVec2(px(138.0f), px(34.0f))) ||
+         (!host.capturing() && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup) && ImGui::IsKeyPressed(ImGuiKey_GamepadR2, false)))
+@@ -1862,16 +1974,16 @@ void draw_settings_page(UiHost& host) {
+     ImGui::SameLine(0.0f, px(16.0f));
+     if (host.capturing()) {
+         ImGui::AlignTextToFramePadding();
+-        ImGui::TextColored(kGold, "%s", tr("请按下要绑定的按键，按 Esc 取消...", "Press a key to bind, Esc to cancel..."));
++        ImGui::TextColored(kBlue, "%s", tr("请按下要绑定的按键，按 Esc 取消...", "Press a key to bind, Esc to cancel..."));
+     } else if (p.dirty) {
+         ImGui::AlignTextToFramePadding();
+         ImGui::TextColored(kOrange, "%s", tr("● 有未保存的修改（点「应用并保存」保存）", "● Unsaved changes (click Apply & Save)"));
+     } else if (!p.notice.empty()) {
+         ImGui::AlignTextToFramePadding();
+-        ImGui::TextColored(p.notice_warn ? kOrange : kEmerald, "%s", p.notice.c_str());
++        ImGui::TextColored(p.notice_warn ? kOrange : kSky, "%s", p.notice.c_str());
+     } else {
+         ImGui::AlignTextToFramePadding();
+-        ImGui::TextColored(kDimText, "%s", tr("提示：鼠标点左侧标签换页、点条目修改，滑块可以直接拖；手柄方向键与 L/R 同样可用。", "Tip: click a tab on the left and a row to edit, drag a slider; the gamepad d-pad and L/R also work."));
++        ImGui::TextColored(kDimText, "%s", tr("方向键调整  /  F1 关闭", "Arrows adjust  /  F1 closes"));
+     }
+ }
+ 
+@@ -1908,7 +2020,7 @@ void draw_settings_menu(UiHost& host, gfx::Overlay& ov) {
+ 
+     const ImVec2 disp = ImGui::GetIO().DisplaySize;
+     if (extras::hdr_pattern().kind == extras::HdrPattern::None)   // a test pattern is shown undimmed
+-        ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0.0f, 0.0f), disp, IM_COL32(3, 8, 16, 155));
++        ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0.0f, 0.0f), disp, IM_COL32(8, 8, 11, 182));
+ 
+     const float em = ImGui::GetFontSize();
+     const float w = std::min(disp.x - 2.5f * em, std::max(54.0f * em, disp.x * 0.74f));
+@@ -1919,11 +2031,19 @@ void draw_settings_menu(UiHost& host, gfx::Overlay& ov) {
+ 
+     constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse |
+                                         ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove;
++    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.063f, 0.067f, 0.078f, 1.0f));
++    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.20f, 0.22f, 0.26f, 1.0f));
++    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.145f, 0.157f, 0.188f, 1.0f));
++    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.27f, 0.20f, 0.24f, 1.0f));
++    ImGui::PushStyleColor(ImGuiCol_Separator, ImVec4(0.47f, 0.78f, 1.0f, 0.5f));
++    ImGui::PushStyleColor(ImGuiCol_NavCursor, kBlue);
++    ImGui::PushStyleColor(ImGuiCol_ScrollbarBg, ImVec4(0.063f, 0.067f, 0.078f, 1.0f));
++    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab, ImVec4(0.30f, 0.33f, 0.40f, 1.0f));
+     if (ImGui::Begin("##xc2_settings_modal", nullptr, kFlags)) {
+         // Custom sleek top header bar
+-        ImGui::PushStyleColor(ImGuiCol_Text, kGold);
++        ImGui::PushStyleColor(ImGuiCol_Text, kBlue);
+         ImGui::AlignTextToFramePadding();
+-        ImGui::TextUnformatted(tr("异度神剑 2  ·  系统设置", "Xenoblade Chronicles 2  ·  Settings"));
++        ImGui::TextUnformatted(tr("Monado Next  /  设置", "Monado Next  /  Settings"));
+         ImGui::PopStyleColor();
+ 
+         const float close_w = px(92.0f);
+@@ -1981,10 +2101,12 @@ void draw_settings_menu(UiHost& host, gfx::Overlay& ov) {
+             ImGui::NavMoveRequestCancel();
+         }
+ 
+-        ImGui::Dummy(ImVec2(0.0f, px(4.0f)));
++        ImGui::Separator();
++        ImGui::Dummy(ImVec2(0.0f, px(5.0f)));
+         draw_settings_page(host);
+     }
+     ImGui::End();
++    ImGui::PopStyleColor(8);
+ }
+ 
+ }  // namespace nxrt::play
+diff --git a/third_party/fefw-recomp/runtime/src/gfx/play/prompts.cpp b/third_party/fefw-recomp/runtime/src/gfx/play/prompts.cpp
+index 7236eb4..8a31b6d 100644
+--- a/third_party/fefw-recomp/runtime/src/gfx/play/prompts.cpp
++++ b/third_party/fefw-recomp/runtime/src/gfx/play/prompts.cpp
+@@ -8,6 +8,7 @@
+ #endif
+ 
+ #include "prompts.h"
++#include "nxrt/nvn_n2den.h"
+ 
+ #include <algorithm>
+ #include <cstring>
+@@ -220,8 +221,9 @@ void prompts_update(const Settings& settings, const PromptInputs& in) {
+         r.ctx = in.ctx;
+         r.settings = &settings;
+         bool any = false;
++        const bool native_replacements = prompt_game() && !nvn::n2den::active();
+         for (int i = 0; i < kIconCount; ++i) {
+-            std::string n = resolve_icon(r, static_cast<Icon>(i));
++            std::string n = native_replacements ? resolve_icon(r, static_cast<Icon>(i)) : std::string{};
+             if (n != s.names[i]) changed = true;
+             any |= !n.empty();
+             s.names[i] = std::move(n);
+diff --git a/xc2/src/xc2_boot.cpp b/xc2/src/xc2_boot.cpp
+index 931ca68..8fb6cde 100644
+--- a/xc2/src/xc2_boot.cpp
++++ b/xc2/src/xc2_boot.cpp
+@@ -620,48 +620,7 @@ void LiveInput::live(nxrt::hid::InputSnapshot &out) {
+             const bool raw_mode = (m == 0 && raw.raw_buttons != 0);
+             raw_buttons |= raw_mode ? raw.raw_buttons : m;
+             raw_unmapped |= raw.raw_buttons;
+-            auto has = [&](int bit) { return (m >> bit) & 1u; };
+-            auto hasr = [&](int bit) { return (raw.raw_buttons >> bit) & 1u; };
+-            auto map_face = [&](bool south, bool east, bool west, bool north) {
+-                if (pcfg.label_abxy) {
+-                    if (south) pb |= btn(kBtnA);
+-                    if (east)  pb |= btn(kBtnB);
+-                    if (west)  pb |= btn(kBtnX);
+-                    if (north) pb |= btn(kBtnY);
+-                } else {
+-                    if (east)  pb |= btn(kBtnA);
+-                    if (south) pb |= btn(kBtnB);
+-                    if (north) pb |= btn(kBtnX);
+-                    if (west)  pb |= btn(kBtnY);
+-                }
+-            };
+-            if (raw_mode) {
+-                map_face(hasr(0), hasr(1), hasr(2), hasr(3));
+-                if (hasr(4)) pb |= btn(kBtnL);
+-                if (hasr(5)) pb |= btn(kBtnR);
+-                if (hasr(6)) pb |= btn(kBtnMinus);
+-                if (hasr(7)) pb |= btn(kBtnPlus);
+-                if (hasr(8)) pb |= btn(kBtnStickL);
+-                if (hasr(9)) pb |= btn(kBtnStickR);
+-                if (hasr(11)) pb |= btn(kBtnUp);
+-                if (hasr(12)) pb |= btn(kBtnDown);
+-                if (hasr(13)) pb |= btn(kBtnLeft);
+-                if (hasr(14)) pb |= btn(kBtnRight);
+-            } else {
+-                map_face(has(0), has(1), has(2), has(3));
+-                if (has(9)) pb |= btn(kBtnL);
+-                if (has(10)) pb |= btn(kBtnR);
+-                if (has(6)) pb |= btn(kBtnPlus);
+-                if (has(4)) pb |= btn(kBtnMinus);
+-                if (has(7)) pb |= btn(kBtnStickL);
+-                if (has(8)) pb |= btn(kBtnStickR);
+-                if (has(11)) pb |= btn(kBtnUp);
+-                if (has(12)) pb |= btn(kBtnDown);
+-                if (has(13)) pb |= btn(kBtnLeft);
+-                if (has(14)) pb |= btn(kBtnRight);
+-            }
+-            if (raw.axes[4] > 8000) pb |= btn(kBtnZL);
+-            if (raw.axes[5] > 8000) pb |= btn(kBtnZR);
++            pb |= nxrt::play::external_pad_buttons(raw);
+             // sticks: keep the largest deflection any pad reports, so a second (silent) pad cannot zero a real one
+             if (raw.axes[0] * raw.axes[0] > px * px) px = raw.axes[0];
+             { const int v = -raw.axes[1]; if (v * v > py * py) py = v; }   // SDL y is down-positive, hid y is up-positive

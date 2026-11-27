@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #requires -Version 7.0
+param([string]$RuntimeDll)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -14,6 +15,13 @@ try {
     }
     Copy-Item -LiteralPath "$root/docs" -Destination $package -Recurse
     Copy-Item -LiteralPath "$root/launcher" -Destination $package -Recurse
+    Copy-Item -LiteralPath "$root/config" -Destination $package -Recurse
+    Copy-Item -LiteralPath "$root/patches" -Destination $package -Recurse
+    if ($RuntimeDll) {
+        $runtime = (Resolve-Path -LiteralPath $RuntimeDll).ProviderPath
+        $null = New-Item -ItemType Directory -Path "$package/runtime"
+        Copy-Item -LiteralPath $runtime -Destination "$package/runtime/xc2_rt.dll"
+    }
     foreach ($script in 'Build-Game.ps1','Build-Launcher.ps1','Package-Launcher.ps1','Get-Baseline.ps1',
         'Start-Baseline.ps1','check_nup.py','local_data.py') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $script) -Destination "$package/tools"

@@ -22,7 +22,7 @@ The run directory keeps the first Vulkan log at `work/logs/eden-fsr1-first-boot.
 ### Open issues from the baseline
 
 - The watchdog generated `xcde_freeze.txt` with a frame count of zero while NVN-HLE continued to present at around 60 FPS. The settings overlay's live FPS also showed 0.0. Use the NVN present counters in `user/log/eden_log.txt` for this build. Correct the renderer's watchdog and overlay frame reporting before relying on them.
-- The upstream settings overlay still labels itself Xenoblade Chronicles 2. The rendered title and version matched the intended Switch 2 Edition. Monado Next's original launcher and branding remain a separate milestone.
+- The original runtime identifies the renderer's settings page as Xenoblade Chronicles 2. The Monado Next interface runtime supplies its own settings page branding.
 - A recorded movement and combat run, save/reload, higher refresh rates, frame generation, controller compatibility, and full progression still need direct verification.
 - The local graphical test host had an RTX 5080 with driver 617.42, a Core Ultra 7 265KF and about 32 GB of physical memory reported by Windows.
 
@@ -60,4 +60,11 @@ For an RTX setup with DLSS Super Resolution, run the same setup command without 
 - The RecompLauncher manifest passes the upstream JSON schema. The application supports managed prepare and play arguments, with full client integration still pending. The local package contains the launcher and its source plus tooling and documentation. Setup fetches the upstream runtime separately.
 - The exact-build frame limiter probe reached about 97 native FPS in a warm title-screen run. The main-thread fiber switch count matched the stock run over equal wall time. Gameplay and animation timing still need direct verification. The source patch and trace procedure are in the frame-rate notes. [Frame-rate development](docs/FRAME-RATE.md)
 
-The original DLSS installation at `D:\Monado Next Work\xcde-200` remained separate from the QA changes.
+## Interface runtime
+
+- The launcher and F1 share `config/graphics-presets.tsv`, `[am] resolution` and `[nvnhle]` in `nxrt.ini`, and `[display] window_mode` and `[prompts] style` in `controls.ini`. Presets set the output target and window filter. They retain the selected upscaler and DLSS model.
+- In QA, the game showed Low after the launcher saved it. Saving Medium in F1 then wrote the 1080p target and matching filter back to the shared file. The NVN-HLE page omits legacy renderer controls and counters that the active renderer does not report.
+- The F1 guide followed keyboard, PlayStation and Xbox in the live virtual-controller test. The game received the remapped PlayStation shoulder press as Confirm. A standalone SDL probe opened the connected Bluetooth DualSense as PS5. Physical button presses in the game remain to be tested. The retail Switch artwork uses its original glyphs. The upstream prompt-replacement hooks target other renderers and have no XC:DE registration.
+- Rebuild from pinned upstream `27403b72675140b34f3cfb677200f8852ee01529` with [the interface runtime patch](patches/interface-runtime.patch). Configure `xc2/release` and build `xc2_rt` with the release `NXRT_N2DEN_DIST`, nxrecomp's `recomp/include` as `NXRT_RECOMP_INCLUDE`, and static libvpx and libvorbis roots from vcpkg. The local NVN-HLE build uses `NXRT_ASTC2BC7=OFF` for the unused legacy texture path. The DLL has the same 17 named exports as the release runtime.
+- `tools/Package-Launcher.ps1 -RuntimeDll <path>` builds the local ZIP with the matching runtime. The local setup keeps a copy of the original release DLL as `xc2_rt.upstream-v0.1.0.dll`.
+- The normal shortcut opened the refreshed launcher, and the updated `xcde-200` installation reached its title screen with DLSS active and showed the refreshed F1 menu. The installed button guide was switched from fixed PlayStation prompts to Automatic, with the prior controls file kept as `controls.before-interface.ini`.

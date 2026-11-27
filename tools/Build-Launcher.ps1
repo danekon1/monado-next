@@ -14,8 +14,8 @@ Add-Type -AssemblyName System.Drawing
 $image = [Drawing.Bitmap]::new(64, 64)
 $paint = [Drawing.Graphics]::FromImage($image)
 $png = [IO.MemoryStream]::new()
-$fill = [Drawing.SolidBrush]::new([Drawing.ColorTranslator]::FromHtml('#214A4D'))
-$stroke = [Drawing.Pen]::new([Drawing.ColorTranslator]::FromHtml('#73F5CD'), 2)
+$fill = [Drawing.SolidBrush]::new([Drawing.ColorTranslator]::FromHtml('#922D42'))
+$stroke = [Drawing.Pen]::new([Drawing.ColorTranslator]::FromHtml('#78C7FF'), 2)
 try {
     $paint.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::AntiAlias
     $paint.Clear([Drawing.Color]::Transparent)
@@ -48,7 +48,9 @@ $references = @(
     "$framework/System.Web.Extensions.dll"
 ) | ForEach-Object { "/reference:$_" }
 $sources = @((Join-Path $root 'launcher\Infrastructure.cs'), (Join-Path $root 'launcher\Launcher.cs'))
-$arguments = @('/nologo', '/platform:x64', '/target:winexe', '/optimize+', "/win32icon:$icon", "/out:$target") + $references + $sources
+$presets = Join-Path $root 'config/graphics-presets.tsv'
+$arguments = @('/nologo', '/platform:x64', '/target:winexe', '/optimize+', "/win32icon:$icon", "/out:$target",
+    "/resource:$presets,MonadoNext.GraphicsPresets") + $references + $sources
 $response = Join-Path $directory ('csc-' + [Guid]::NewGuid().ToString('N') + '.rsp')
 try {
     $arguments | ForEach-Object { '"' + $_ + '"' } | Set-Content -LiteralPath $response -Encoding utf8BOM

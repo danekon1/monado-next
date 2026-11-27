@@ -1,0 +1,4 @@
+Low	1280	720	bilinear	Lowest output target with fast image scaling.
+Medium	1920	1080	bilinear	A balanced starting point for a 1080p display.
+High	2560	1440	bicubic	A sharper output target and more detailed window scaling.
+Ultra	3840	2160	lanczos	The highest output target and sharpest window scaling.

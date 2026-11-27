@@ -69,7 +69,9 @@ namespace MonadoNext
             var positions = Entries(section, key);
             if (positions.Count == 0) return fallback;
             string line = lines[positions[positions.Count - 1]];
-            return line.Substring(line.IndexOf('=') + 1).Trim();
+            string value = line.Substring(line.IndexOf('=') + 1);
+            int comment = value.IndexOfAny(new[] { ';', '#' });
+            return (comment < 0 ? value : value.Substring(0, comment)).Trim();
         }
 
         public void Set(string section, string key, string value)
@@ -88,6 +90,34 @@ namespace MonadoNext
         }
 
         public void Save() { LocalFiles.Write(path, string.Join(Environment.NewLine, lines) + Environment.NewLine); }
+    }
+
+    internal sealed class GraphicsPreset
+    {
+        public readonly string Name, Resolution, Filter, Detail, Height;
+
+        private GraphicsPreset(string[] fields)
+        {
+            Name = fields[0]; Height = fields[2]; Resolution = fields[1] + "x" + Height;
+            Filter = fields[3]; Detail = fields[4];
+        }
+
+        public static GraphicsPreset[] Load()
+        {
+            var presets = new List<GraphicsPreset>();
+            using (var reader = new StreamReader(typeof(GraphicsPreset).Assembly.GetManifestResourceStream("MonadoNext.GraphicsPresets")))
+            {
+                string line;
+                while ((line = reader.ReadLine()) != null)
+                {
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+                    string[] fields = line.Split('\t');
+                    if (fields.Length != 5) throw new InvalidDataException("Invalid graphics preset.");
+                    presets.Add(new GraphicsPreset(fields));
+                }
+            }
+            return presets.ToArray();
+        }
     }
 
     internal static class LocalFiles
