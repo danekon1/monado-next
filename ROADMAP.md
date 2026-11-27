@@ -1,5 +1,7 @@
 # Monado Next roadmap
 
+Milestones 1–4 are complete for the local Switch 2 Edition 2.0.0 build. Milestone 5 has reached the New Game opening notice. The remaining checks are recorded in [development progress](DEVELOPMENT.md).
+
 | Milestone | Acceptance |
 | --- | --- |
 | 1. Research the foundations | Pin the target and review the exact-title port, related work and licence obligations. |

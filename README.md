@@ -4,6 +4,8 @@
 
 Monado Next targets *Xenoblade Chronicles: Definitive Edition – Nintendo Switch 2 Edition* 2.0.0 on Windows x64. It uses ahead-of-time ARM64 recompilation and a Vulkan runtime. Players supply their own legally obtained game data in a decrypted NUP container and build game-derived files locally.
 
+The first local build reached the game's title screen and advanced through New Game to the opening bonus notice. See the development log for the exact build and what was verified.
+
 ## Development
 
 - [Development progress](DEVELOPMENT.md) records the latest local build and verification.

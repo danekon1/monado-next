@@ -10,6 +10,20 @@ Picked Duck912's exact-title Windows x64 port as the baseline. Source and portab
 - The verified Zig 0.17.0 toolchain compiled and ran an x64 Windows smoke executable. The upstream Python suite passed 23 tests. The local NUP preflight passed 5 tests.
 - The supplied NUP matched the retail executable build and all seven module hash prefixes. Original program RomFS and the 2.0.0 Switch 2 add-on are present in the expected order. The upstream full-archive check verified all 37,718 entries in the three packages. Fresh setup extracted 36.10 decimal GB.
 - The lifter reported 5,720,507 instructions translated across the seven modules and zero untranslated instructions. The build uses four parallel compiler jobs.
+- The full build took 6 minutes and 2 seconds after the compiler was staged. The resulting `xcde.exe` was verified as an AMD64 PE executable, then launched with `tools/Start-Baseline.ps1`. The native runtime mounted both RomFS trees and rendered the Switch 2 Edition 2.0.0 title screen. New Game advanced to the opening bonus notice.
+- Warm title-screen windows of 600 presents averaged about 16.7 ms per present (about 60 FPS). Startup included five presents over 100 ms in the first sample. The renderer reported a 2560 × 1440 window and game-side upscaling to 1920 × 1080 through FSR 1. XAudio2 opened and received buffers. Listening and broader gameplay performance are pending.
+
+### Texture flicker retest
+
+Danekon reported generally soft, slightly flickering textures during the first session. The renderer logged inputs as low as 960 × 540 and used its spatial FSR 1 fallback. After the game exited, the baseline setup engine installed the official NVIDIA Streamline 2.14.16 bundle into the local game's `user/streamline` directory using its pinned SHA-256. On relaunch the Vulkan log confirmed Streamline 2.14.16, DLSS 310.9.16 and actual output from the DLSS Super Resolution stage. Danekon reported the flicker was gone. The retest retained the existing render settings and left frame generation disabled. [NVIDIA Streamline release](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16)
+
+The run directory keeps the first Vulkan log at `work/logs/eden-fsr1-first-boot.txt` and the DLSS boot log at `work/logs/monado-next-20261127-110225-658.log`. The live Vulkan log is at `user/log/eden_log.txt`.
+
+### Open issues from the baseline
+
+- The watchdog generated `xcde_freeze.txt` with a frame count of zero while NVN-HLE continued to present at around 60 FPS. The settings overlay's live FPS also showed 0.0. Use the NVN present counters in `user/log/eden_log.txt` for this build. Correct the renderer's watchdog and overlay frame reporting before relying on them.
+- The upstream settings overlay still labels itself Xenoblade Chronicles 2. The rendered title and version matched the intended Switch 2 Edition. Monado Next's original launcher and branding remain a separate milestone.
+- A recorded movement and combat run, save/reload, higher refresh rates, frame generation, controller compatibility, and full progression still need direct verification.
 - The local graphical test host had an RTX 5080 with driver 617.42, a Core Ultra 7 265KF and about 32 GB of physical memory reported by Windows.
 
 ### Local build and launch
@@ -24,10 +38,14 @@ $env:XC2_PYTHON = "$bundle/tools/python/python.exe"
 & "$bundle/tools/python/python.exe" "$bundle/engine/xcde_setup.py" --repo $bundle --install $runDirectory --nup $dump --no-streamline --jobs 4
 ```
 
-The first build uses four jobs and the baseline's fallback renderer without downloading optional NVIDIA Streamline. Setup writes `setup/setup.log` and `setup/status.json` under the run directory. After setup completes:
+The first build uses four jobs and skips optional NVIDIA Streamline. The Vulkan backend uses its FSR 1 fallback for the game's DLSS pass. Setup writes `setup/setup.log` and `setup/status.json` under the run directory. After setup completes, start the game with PowerShell 7.
 
 ```powershell
 ./tools/Start-Baseline.ps1 -InstallDirectory $runDirectory
 ```
 
 The helper starts the vanilla, locally recompiled executable with the baseline setup settings, separate save and shader storage, and a timestamped boot log. This path exercises the same native host and Vulkan window backend as the portable launcher.
+
+First boot log: `work/logs/monado-next-20261127-105756-023.log` under the run directory.
+
+For an RTX setup with DLSS Super Resolution, run the same setup command without `--no-streamline`. Confirm the Vulkan log contains `written by the DLSS stage` after launch.
