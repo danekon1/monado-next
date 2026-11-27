@@ -1,0 +1,211 @@
+diff --git a/third_party/fefw-recomp/MODIFICATIONS.md b/third_party/fefw-recomp/MODIFICATIONS.md
+index b351dbc..7f0b22a 100644
+--- a/third_party/fefw-recomp/MODIFICATIONS.md
++++ b/third_party/fefw-recomp/MODIFICATIONS.md
+@@ -277,3 +277,7 @@ git log --oneline 6f1d964..HEAD -- third_party/fefw-recomp
+   - `runtime/src/gfx/nvn/{nvn_prewarm.cpp,nvn_pipeline.cpp,nvn_gpl.cpp}`, `runtime/docs/CONFIG.md`: add boot shader preparation (`[nvn] shader_prepare`), share prepared Vulkan GPL libraries with runtime `GraphicsPipeline::add_variant()` cache keys, clear per-module prepared caches cleanly on reset, bump `kPrepareScheme` to `2`, and preserve FS outputs when `key.color_count == 0` so prewarmed depth/shadow FS variants match draw-time keys (`0` draw-time stalls).
+ - **2026-11-25 (3D texture block depth):**
+   - `runtime/src/gfx/nvn/nvn_texture_layout.cpp`, `runtime/tests/gfx/test_nvn_texture.cpp`: size the level-0 block depth of non-sparse 3D textures to the slice count (smallest power of two covering it, at most 16) instead of always 16, and take the 3D block shape from a packaged layout's byte 0 (low half height, high half depth); fixes XC2's 256x128x8 BC4 lightning flipbook drawing as purple stripes. Adds `layout_3d_block_depth_fits_the_slices`.
++
++- Monado Next local pacing probe: trace guest NVN swap intervals and compare 60 Hz vs 120 Hz display scheduling for the Switch 2 Edition. Host time and guest game code are unchanged.
++- Add an optional thread filter and matching condition wake trace to wait-site diagnostics for tracing the presenting thread.
++- Add an opt-in XC:DE frame limiter probe at one lifted inline site.
+diff --git a/third_party/fefw-recomp/runtime/src/gfx/nvn/nvn_n2den.cpp b/third_party/fefw-recomp/runtime/src/gfx/nvn/nvn_n2den.cpp
+index 44193eb..3d78e60 100644
+--- a/third_party/fefw-recomp/runtime/src/gfx/nvn/nvn_n2den.cpp
++++ b/third_party/fefw-recomp/runtime/src/gfx/nvn/nvn_n2den.cpp
+@@ -25,6 +25,7 @@
+ #include "nxrt/abi.h"
+ #include "nxrt/config.h"
+ #include "nxrt/dispatch.h"
++#include "nxrt/hooks.h"
+ #include "nxrt/kernel.h"
+ #include "nxrt/log.h"
+ #include "nxrt/memory.h"
+@@ -39,6 +40,24 @@ constexpr size_t kSlots = 1024;  // more than the NVN2 function table (n2den imp
+ 
+ std::array<std::atomic<int32_t>, kSlots> g_ids{};
+ std::atomic<bool> g_active{false};
++// Local calibration only: the game clock remains in wall-time units.
++std::array<std::atomic<bool>, kSlots> g_trace_interval{};
++std::atomic<unsigned> g_interval_report_count{0};
++bool g_pacing_probe = false;
++uint32_t g_limiter_probe_hook = 0;
++
++void SetLimiterProbePeriod(::Ctx* c, uint64_t, void*) {
++    // The value is local to the limiter. This hook never writes to a game clock.
++    constexpr uint64_t original_factor = 0x3f7f3b64u;  // float 0.997
++    constexpr uint64_t half_factor = 0x3eff3b64u;
++    if (c->x[8] != original_factor) return;
++    c->x[8] = half_factor;
++
++    static std::atomic<bool> reported{false};
++    if (!reported.exchange(true, std::memory_order_relaxed)) {
++        NXLOG_I(kTag, "pacing probe: applied half period in the game frame limiter");
++    }
++}
+ std::mutex g_mu;
+ std::unordered_map<std::string, uint64_t> g_addresses;  // name -> thunk address
+ size_t g_next_slot = 0;
+@@ -49,6 +68,12 @@ void Trampoline(::Ctx* c) {
+     static_assert(sizeof(r.x) == sizeof(c->x) && sizeof(r.v) == sizeof(c->v));
+     std::memcpy(r.x, c->x, sizeof(r.x));
+     std::memcpy(r.v, c->v, sizeof(r.v));
++    if (g_trace_interval[I].load(std::memory_order_relaxed) &&
++        g_interval_report_count.fetch_add(1, std::memory_order_relaxed) < 16) {
++        NXLOG_I(kTag, "pacing probe: game requested interval %llu, guest return 0x%llx",
++                static_cast<unsigned long long>(c->x[1]),
++                static_cast<unsigned long long>(c->x[30]));
++    }
+     N2denNvnhle::Call(g_ids[I].load(std::memory_order_relaxed), r);
+     std::memcpy(c->x, r.x, sizeof(uint64_t) * 31);  // x0..x30; sp (x[31]) is the caller's
+     std::memcpy(c->v, r.v, sizeof(r.v));
+@@ -76,6 +101,9 @@ uint64_t Resolve(const char* name) {
+     }
+     const size_t slot = g_next_slot++;
+     g_ids[slot].store(id, std::memory_order_relaxed);
++    g_trace_interval[slot].store(g_pacing_probe &&
++        (!std::strcmp(name, "nvnWindowSetPresentInterval") ||
++         !std::strcmp(name, "nvnWindowBuilderSetPresentInterval")), std::memory_order_relaxed);
+     const std::string thunk_name = std::string{"n2den/"} + name;
+     const uint64_t address = hle_register(thunk_name.c_str(), g_table[slot]);
+     g_addresses.emplace(name, address);
+@@ -186,11 +214,35 @@ bool start(const StartDesc& desc, std::string* error) {
+     info.host.unmap_view = UnmapView;
+     std::string err;
+     ApplyConfiguredSettings();
++    const char* const probe = std::getenv("MONADO_NEXT_PACING_PROBE");
++    const bool calibrated_title = info.program_id == 0x0400FF500E34A001ull;
++    g_pacing_probe = calibrated_title && probe && (!std::strcmp(probe, "60") || !std::strcmp(probe, "120"));
++    if (g_pacing_probe) {
++        g_interval_report_count.store(0, std::memory_order_relaxed);
++        // NVN-HLE's cap alone can't shorten the virtual display's 60 Hz periods.
++        // The percentage also scales display-slot ownership. Host ClockTicks and
++        // TimeNs above still report the original Switch 2 clock and real time.
++        const bool high_refresh = std::strcmp(probe, "120") == 0;
++        const char* const factor = high_refresh ? "200" : "100";
++        const char* const target = high_refresh ? "Target_120" : "Target_60";
++        if (!N2denNvnhle::SetSetting("frame_pacing_mode", target) ||
++            !N2denNvnhle::SetSetting("use_speed_limit", "true") ||
++            !N2denNvnhle::SetSetting("speed_limit", factor)) {
++            if (error) *error = "could not set NVN-HLE pacing probe parameters";
++            return false;
++        }
++        NXLOG_I(kTag, "pacing probe: %s Hz requested (queue pacing only, unscaled host clocks)", probe);
++    }
+     if (!N2denNvnhle::Start(info, &err)) {
+         NXLOG_E(kTag, "n2den NVN-HLE failed to start: %s", err.c_str());
+         if (error) *error = err;
+         return false;
+     }
++    const char* const game_probe = std::getenv("MONADO_NEXT_GAME_PACING_PROBE");
++    if (g_pacing_probe && std::strcmp(probe, "120") == 0 && game_probe &&
++        std::strcmp(game_probe, "1") == 0) {
++        g_limiter_probe_hook = hook_add_inline(0x710097970cull, SetLimiterProbePeriod);
++    }
+     g_active.store(true, std::memory_order_release);
+     set_proc_resolver(&Resolve);
+     NXLOG_I(kTag, "n2den NVN-HLE started: %zu NVN functions, %ux%u", N2denNvnhle::FunctionCount(), desc.width, desc.height);
+@@ -202,6 +254,10 @@ bool start(const StartDesc& desc, std::string* error) {
+ 
+ void stop() {
+     if (!g_active.exchange(false)) return;
++    if (g_limiter_probe_hook) {
++        hook_remove(g_limiter_probe_hook);
++        g_limiter_probe_hook = 0;
++    }
+     set_proc_resolver(nullptr);
+     N2denNvnhle::Stop();
+ }
+diff --git a/third_party/fefw-recomp/runtime/src/kernel/svc.cpp b/third_party/fefw-recomp/runtime/src/kernel/svc.cpp
+index aed6af2..9f48b8b 100644
+--- a/third_party/fefw-recomp/runtime/src/kernel/svc.cpp
++++ b/third_party/fefw-recomp/runtime/src/kernel/svc.cpp
+@@ -11,6 +11,7 @@
+ #include <mutex>
+ #include <vector>
+ #include <tuple>
++#include <unordered_set>
+ #include <cstring>
+ #include <string>
+ 
+@@ -54,9 +55,13 @@ bool wait_sites_on() {
+     static const bool on = config_get_bool("diag", "wait_sites", false);
+     return on;
+ }
+-void wait_site_record(::Ctx* c, uint32_t number, uint64_t req, uint64_t t0, uint64_t t1) {
++const std::string& wait_sites_thread() {
++    static const std::string name = config_get_str("diag", "wait_sites_thread");
++    return name;
++}
++
++void wait_site_callers(::Ctx* c, uint64_t (&site)[2]) {
+     static Module* main_mod = module_by_name("main");
+-    uint64_t site[2] = {0, 0};
+     int k = 0;
+     if (main_mod && main_mod->contains(c->x[30])) site[k++] = c->x[30];
+     uint64_t fp = c->x[29];
+@@ -70,7 +75,46 @@ void wait_site_record(::Ctx* c, uint32_t number, uint64_t req, uint64_t t0, uint
+         if (next <= fp) break;
+         fp = next;
+     }
++}
++
++void trace_wait_wakes(::Ctx* c, uint32_t number) {
++    if (number != 0x1C && number != 0x1D) return;
++    static const bool enabled = config_get_bool("diag", "wait_sites_wakes", false) &&
++                                !wait_sites_thread().empty();
++    if (!enabled) return;
++
++    static std::mutex mutex;
++    static std::unordered_set<uint64_t> waiting_keys;
++    static std::map<std::tuple<uint64_t, uint64_t, uint64_t, uint64_t>, unsigned> wake_counts;
++    const kernel::KThread* thread = kernel::current_thread();
++    std::lock_guard<std::mutex> lock(mutex);
++    if (number == 0x1C) {
++        if (thread && thread->name == wait_sites_thread() && waiting_keys.size() < 64 &&
++            waiting_keys.insert(c->x[1]).second) {
++            NXLOG_I("svc", "watching wait key 0x%llx (%s)", (unsigned long long)c->x[1],
++                    thread->name.c_str());
++        }
++        return;
++    }
++
++    const uint64_t key = c->x[0];
++    if (!waiting_keys.contains(key) || wake_counts.size() >= 256) return;
++    const uint64_t lr = c->x[30];
++    uint64_t site[2]{};
++    wait_site_callers(c, site);
++    const unsigned count = ++wake_counts[{key, lr, site[0], site[1]}];
++    if (count > 3 && count % 120 != 0) return;
++    NXLOG_I("svc", "wake key 0x%llx #%u from %s (%s)  %s <- %s", (unsigned long long)key, count,
++            module_describe(lr).c_str(), thread ? thread->name.c_str() : "?",
++            module_describe(site[0]).c_str(), module_describe(site[1]).c_str());
++}
++
++void wait_site_record(::Ctx* c, uint32_t number, uint64_t req, uint64_t t0, uint64_t t1) {
++    const std::string& thread_filter = wait_sites_thread();
+     const kernel::KThread* th = kernel::current_thread();
++    if (!thread_filter.empty() && (!th || th->name != thread_filter)) return;
++    uint64_t site[2]{};
++    wait_site_callers(c, site);
+     std::lock_guard<std::mutex> lk(g_ws_lock);
+     WaitSite& w = g_ws[{th ? th->name : std::string("?"), number, site[0], site[1]}];
+     w.n++; w.ns += t1 - t0; w.req_ns += req;
+@@ -218,6 +262,7 @@ void svc_dispatch(::Ctx* c, uint32_t number, uint64_t pc) {
+         return;
+     }
+     if (wait_sites_on()) {
++        trace_wait_wakes(c, number);
+         const uint64_t req = number == 0x0B ? c->x[0] : number == 0x18 || number == 0x1C ? c->x[3] : 0;   // SleepThread / WaitSynchronization / WaitProcessWideKeyAtomic timeout
+         const uint64_t t0 = ft::now_ns();
+         h(c);
+diff --git a/xcde/sites/sites-main.txt b/xcde/sites/sites-main.txt
+new file mode 100644
+index 0000000..8894a1b
+--- /dev/null
++++ b/xcde/sites/sites-main.txt
+@@ -0,0 +1,3 @@
++# XC:DE Switch 2 Edition build BB7B2F62784F5FAA1282AA5F5C61EF168763DCD7.
++# Local probe immediately before the game loads its frame limiter factor.
++inline 710097970c

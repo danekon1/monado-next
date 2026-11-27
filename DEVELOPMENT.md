@@ -58,6 +58,6 @@ For an RTX setup with DLSS Super Resolution, run the same setup command without 
 - Verified loose RomFS profile mounting against the game log using a same-content replacement. A register-only cheat fixture was imported but produced no activation log. The bundled runtime calls its cheat VM on its other renderer's present path, so the launcher keeps cheat activation unavailable on NVN-HLE.
 - Backups, restore rollback, shader cache archiving and import compatibility passed automated tests. A save tree snapshot was also created from the QA install. A gameplay save/reload round trip remains open.
 - The RecompLauncher manifest passes the upstream JSON schema. The application supports managed prepare and play arguments, with full client integration still pending. The local package contains the launcher and its source plus tooling and documentation. Setup fetches the upstream runtime separately.
-- The legacy 120 FPS settings were measured at about 60 presents per second on the Switch 2 Edition. See [frame-rate development](docs/FRAME-RATE.md) for the local comparison and checks required before exposing 120 FPS.
+- The exact-build frame limiter probe reached about 97 native FPS in a warm title-screen run. The main-thread fiber switch count matched the stock run over equal wall time. Gameplay and animation timing still need direct verification. The source patch and trace procedure are in the frame-rate notes. [Frame-rate development](docs/FRAME-RATE.md)
 
 The original DLSS installation at `D:\Monado Next Work\xcde-200` remained separate from the QA changes.

@@ -11,7 +11,7 @@ Milestones 1–4 are complete for the local Switch 2 Edition 2.0.0 build. The lo
 | 5. Title and initial gameplay | Partial | Title and New Game verified. Record player-controlled movement and Sword Valley combat from a fresh save. |
 | 6. Core runtime | Partial | Verify in-game audio, cutscenes and save/reload. Qualify DualSense, DualShock 4, Xbox, Steam Input and keyboard/mouse mappings, device prompts, motion and rumble on real hardware. |
 | 7. Full progression | Open | Test story through credits and Future Connected, side quests, loading between areas, upgrades and save compatibility. |
-| 8. Performance | Partial | Use the renderer's present samples and a repeatable route to qualify 60 FPS. Then qualify native 120 FPS at normal game speed including menus and in-engine cutscenes. [Frame-rate checks](docs/FRAME-RATE.md) |
+| 8. Performance | Partial | Title-screen calibration measured about 60 FPS on the baseline and about 97 FPS with the high-refresh game limiter probe. Qualify selectable frame rates against gameplay, menu and cutscene timing. [Frame-rate checks](docs/FRAME-RATE.md) |
 | 9. Graphics | Partial | Window mode and DLSS Super Resolution checked locally. Qualify output and internal resolution, HDR, ultrawide, FSR 3+, XeSS, frame generation and Reflex across supported GPUs. |
 | 10. Launcher and extensions | Partial | Local Windows UI, setup, graphics, inputs, save snapshots, diagnostics and loose RomFS profiles implemented. Qualify individual runtime cheats and broader mod formats. |
 | 11. Test breadth | Partial | Clean rebuild verified on RTX 5080. Run long-play checks across NVIDIA, AMD and Intel hardware, multiple controllers and display modes. |
