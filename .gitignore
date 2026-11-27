@@ -1,0 +1,15 @@
+/.local/
+/.venv/
+/build/
+/dist/
+__pycache__/
+*.nup
+*.nsp
+*.nca
+*.xci
+*.nso
+*.keys
+*.spv
+exefs/
+romfs/
+saves/
