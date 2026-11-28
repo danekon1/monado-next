@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.1.1
+
+- Fixed NUP validation, build, and play on Windows desktops where `pwsh.exe` is absent from PATH. The launcher uses built-in Windows PowerShell.
+- Added a guided first-run setup with a suggested installation folder and a single **Validate and build** action. NVIDIA DLSS is opt-in for new installations.
+
 ## v0.1.0
 
 - Established the local Monado Next development repository and pinned the initial Windows baseline.

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-#requires -Version 7.0
+#requires -Version 5.1
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
@@ -11,6 +11,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $runDirectory = (Resolve-Path -LiteralPath $InstallDirectory).ProviderPath
 $game = Join-Path $runDirectory 'xcde.exe'
 $setupEnvironment = Join-Path $runDirectory 'launch.env'
@@ -30,55 +31,61 @@ $start = [System.Diagnostics.ProcessStartInfo]::new($game)
 $start.WorkingDirectory = $runDirectory
 $start.UseShellExecute = $false
 $start.CreateNoWindow = $true
-$start.Environment['NXRT_FS_ROMFS'] = Join-Path $runDirectory 'romfs'
-$start.Environment['NXRT_AOC_DIR'] = Join-Path $runDirectory 'dlc'
+$environment = $start.EnvironmentVariables
+$environment['NXRT_FS_ROMFS'] = Join-Path $runDirectory 'romfs'
+$environment['NXRT_AOC_DIR'] = Join-Path $runDirectory 'dlc'
 foreach ($line in [System.IO.File]::ReadLines($setupEnvironment)) {
     if ($line -match '^([A-Z_][A-Z0-9_]*)=(.*)$') {
-        $start.Environment[$Matches[1]] = $Matches[2]
+        $environment[$Matches[1]] = $Matches[2]
     }
 }
-$start.Environment['NXRT_FS_SAVE_DIR'] = Join-Path $runDirectory 'save'
-$start.Environment['NXRT_INI'] = Join-Path $runDirectory 'nxrt.ini'
+$environment['NXRT_FS_SAVE_DIR'] = Join-Path $runDirectory 'save'
+$environment['NXRT_INI'] = Join-Path $runDirectory 'nxrt.ini'
 $root = Split-Path -Parent $PSScriptRoot
-$start.Environment['MONADO_NEXT_GRAPHICS_PRESETS'] = Join-Path $root 'config/graphics-presets.tsv'
-$start.Environment['NXRT_MONADO_BASE_OVERRIDES'] = ''
-$start.Environment['NXRT_MONADO_UPGRADE_OVERRIDES'] = ''
-$start.Environment['NXRT_MONADO_BUILT_IN_SITES'] = '0'
+$environment['MONADO_NEXT_GRAPHICS_PRESETS'] = Join-Path $root 'config/graphics-presets.tsv'
+$environment['NXRT_MONADO_BASE_OVERRIDES'] = ''
+$environment['NXRT_MONADO_UPGRADE_OVERRIDES'] = ''
+$environment['NXRT_MONADO_BUILT_IN_SITES'] = '0'
 $sitesMarker = Join-Path $runDirectory 'monado-data/sites-exe.sha256'
 $sites = Join-Path $root 'config/sites-main.txt'
 if ((Test-Path -LiteralPath $sitesMarker -PathType Leaf) -and
     (Test-Path -LiteralPath $sites -PathType Leaf) -and
     ((Get-Content -LiteralPath $sitesMarker -Raw).Trim() -eq "$((Get-FileHash -LiteralPath $sites -Algorithm SHA256).Hash) $((Get-FileHash -LiteralPath $game -Algorithm SHA256).Hash)")) {
-    $start.Environment['NXRT_MONADO_BUILT_IN_SITES'] = '1'
+    $environment['NXRT_MONADO_BUILT_IN_SITES'] = '1'
 }
-$start.Environment['NXRT_MONADO_PROMPT_DEVICE'] = Join-Path $runDirectory 'monado-data/prompt-device.txt'
-$null = New-Item -ItemType Directory -Path (Split-Path -Parent $start.Environment['NXRT_MONADO_PROMPT_DEVICE']) -Force
+$environment['NXRT_MONADO_PROMPT_DEVICE'] = Join-Path $runDirectory 'monado-data/prompt-device.txt'
+$null = New-Item -ItemType Directory -Path (Split-Path -Parent $environment['NXRT_MONADO_PROMPT_DEVICE']) -Force
 $python = Join-Path $root '.local/xcde-baseline/tools/python/python.exe'
 if (Test-Path -LiteralPath $python -PathType Leaf) {
     foreach ($volume in 'base','upgrade') {
-        $overrides = & $python -X utf8 -B (Join-Path $PSScriptRoot 'prompt_atlases.py') $runDirectory --volume $volume 2>&1
+        # Windows PowerShell 5.1 can treat redirected native stderr as a terminating error.
+        $previousPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            $overrides = & $python -X utf8 -B (Join-Path $PSScriptRoot 'prompt_atlases.py') $runDirectory --volume $volume 2>&1
+        } finally {
+            $ErrorActionPreference = $previousPreference
+        }
         if ($LASTEXITCODE -ne 0) {
             Write-Warning "Using original $volume game files for prompts and graphics. $overrides"
         }
         elseif ($overrides -and (Test-Path -LiteralPath $overrides -PathType Container)) {
-            $start.Environment['NXRT_MONADO_' + $volume.ToUpperInvariant() + '_OVERRIDES'] = $overrides
+            $environment['NXRT_MONADO_' + $volume.ToUpperInvariant() + '_OVERRIDES'] = $overrides
         }
     }
 }
-$start.Environment['NXRT_NVN_SHADER_CACHE'] = Join-Path $runDirectory 'shader_cache/spirv'
+$environment['NXRT_NVN_SHADER_CACHE'] = Join-Path $runDirectory 'shader_cache/spirv'
 if ($Vanilla) {
-    $start.Environment['NXRT_FS_MODS'] = Join-Path $runDirectory ('monado-data/vanilla/' + [Guid]::NewGuid().ToString('N'))
+    $environment['NXRT_FS_MODS'] = Join-Path $runDirectory ('monado-data/vanilla/' + [Guid]::NewGuid().ToString('N'))
 }
 elseif ($PSBoundParameters.ContainsKey('ModDirectory')) {
-    $start.Environment['NXRT_FS_MODS'] = [System.IO.Path]::GetFullPath($ModDirectory)
+    $environment['NXRT_FS_MODS'] = [System.IO.Path]::GetFullPath($ModDirectory)
 }
 if ($PSBoundParameters.ContainsKey('DisabledMods')) {
-    $start.Environment['NXRT_MODS_DISABLED'] = $DisabledMods
+    $environment['NXRT_MODS_DISABLED'] = $DisabledMods
 }
 
-foreach ($argument in @('--exefs', (Join-Path $runDirectory 'exefs'), '--link', 'host', '--gfx', 'window', '--log', $log)) {
-    $start.ArgumentList.Add($argument)
-}
+$start.Arguments = '--exefs "{0}" --link host --gfx window --log "{1}"' -f (Join-Path $runDirectory 'exefs'), $log
 
 $process = [System.Diagnostics.Process]::Start($start)
 [pscustomobject]@{ ProcessId = $process.Id; Log = $log }

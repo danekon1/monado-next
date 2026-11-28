@@ -7,10 +7,11 @@ An unofficial Windows PC recompilation of *Xenoblade Chronicles: Definitive Edit
 ## Download and play
 
 1. Get the Windows x64 ZIP from [Releases](https://github.com/danekon1/monado-next/releases) and extract it.
-2. Install [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows). The launcher also requires .NET Framework 4.8 and a Vulkan-capable graphics driver.
-3. Open **Monado Next.exe** and go to **Play → Installation**. Select your Switch 2 Edition 2.0.0 NUP and an empty folder on a drive with at least 42 GiB free.
-4. Select **Validate**, then **Build game**. Setup downloads the pinned toolchain and compiles the game locally. RTX users can opt into the NVIDIA DLSS component.
-5. Select **Play**. Press **F1** for in-game settings.
+2. Open **Monado Next.exe**. First-run setup asks for your decrypted Switch 2 Edition 2.0.0 NUP and an installation folder. Use an empty folder on a drive with at least 42 GiB free. The launcher uses built-in Windows PowerShell and requires .NET Framework 4.8 and a Vulkan-capable graphics driver.
+3. Select **Validate and build**. Setup checks your file, downloads the pinned tools, and compiles the game locally. RTX users can opt into NVIDIA DLSS Super Resolution.
+4. Select **Play game**. Press **F1** for in-game settings.
+
+If you already built v0.1.0, open the new launcher with your existing installation folder to retain your game data, settings, and saves.
 
 ## Features and current limits
 
@@ -24,7 +25,7 @@ Advanced graphics includes the game's internal resolution policy, anisotropic fi
 
 **Diagnostics** reads frame times from the Vulkan renderer. [Frame-rate development](docs/FRAME-RATE.md)
 
-v0.1.0 is an early preview. The local build reached the opening battle. Full progression, save and reload, wider hardware coverage, and 120 FPS timing still need playthrough testing. The package includes a RecompLauncher manifest. A separate Monado Next entry in the RecompLauncher client still needs verification.
+Monado Next is in early development. The local build reached the opening battle. Full progression, save and reload, wider hardware coverage, and 120 FPS timing still need playthrough testing. The package includes a RecompLauncher manifest. A separate Monado Next entry in the RecompLauncher client still needs verification.
 
 ## Development
 

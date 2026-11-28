@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-#requires -Version 7.0
+#requires -Version 5.1
 param(
     [Parameter(Mandatory)][string]$InstallDirectory,
     [Parameter(Mandatory)][string]$Nup,
@@ -10,6 +10,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+if (!(Test-Path -LiteralPath $Nup -PathType Leaf)) {
+    throw 'The selected NUP could not be found. Choose the file again to continue.'
+}
 $dump = (Resolve-Path -LiteralPath $Nup).ProviderPath
 $destination = [IO.Path]::GetFullPath($InstallDirectory)
 $bundle = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../.local/xcde-baseline'))
@@ -47,7 +50,7 @@ else {
         throw 'A new installation needs at least 42 GiB of free space on the destination drive.'
     }
     $null = New-Item -ItemType Directory -Path $destination -Force
-    $identity | ConvertTo-Json -Compress | Set-Content -LiteralPath $stamp -Encoding utf8NoBOM
+    [IO.File]::WriteAllText($stamp, ($identity | ConvertTo-Json -Compress))
 }
 
 $env:XC2_PYTHON = $python
@@ -121,7 +124,7 @@ if (Test-Path -LiteralPath $runtime -PathType Leaf) {
     $pending = Join-Path $destination ('xc2_rt.' + [Guid]::NewGuid().ToString('N') + '.tmp')
     try {
         Copy-Item -LiteralPath $runtime -Destination $pending
-        [IO.File]::Move($pending, $installed, $true)
+        [IO.File]::Replace($pending, $installed, [NullString]::Value)
     } finally {
         if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending }
     }

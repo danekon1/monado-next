@@ -168,6 +168,8 @@ namespace MonadoNext
         private readonly Button[] nav = new Button[6];
         private readonly ScrollViewer scroller;
         private TextBlock live;
+        private StackPanel setupControls;
+        private TextBlock setupFeedback;
         private TextBlock setupStatus;
         private TextBlock playStatus;
         private Button play;
@@ -368,7 +370,8 @@ namespace MonadoNext
             content.Children.Clear();
             scroller.ScrollToTop();
             refreshSharedSettings = null;
-            live = null; play = null; playStatus = null; setupStatus = null;
+            live = null; play = null; playStatus = null;
+            setupControls = null; setupFeedback = null; setupStatus = null;
             for (int i = 0; i < nav.Length; i++)
             {
                 nav[i].Background = i == page ? Active : RailColor;
@@ -386,7 +389,17 @@ namespace MonadoNext
 
         private void Report(string text)
         {
-            footer.Text = string.Join("  ", text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).TakeLastCompatible(3));
+            var lines = text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            if (setupFeedback != null)
+            {
+                setupFeedback.Text = lines.FirstOrDefault(line => line.StartsWith("Preflight failed.", StringComparison.Ordinal))
+                    ?? lines.FirstOrDefault() ?? "";
+                setupFeedback.ToolTip = text;
+                footer.Text = "";
+                footer.ToolTip = null;
+                return;
+            }
+            footer.Text = string.Join("  ", lines.TakeLastCompatible(3));
             footer.ToolTip = text;
         }
 
@@ -399,8 +412,8 @@ namespace MonadoNext
             try { result = await work(); }
             catch (Exception ex) { result = ex.Message; }
             finally { busy = false; }
-            Report(result);
             if (refresh != null) refresh();
+            Report(result);
             UpdateStatus();
         }
 
@@ -415,6 +428,7 @@ namespace MonadoNext
             if (live != null && runtime.Ready)
                 try { live.Text = runtime.Metrics(); }
                 catch (IOException) { live.Text = "Waiting for renderer log."; }
+            if (setupControls != null) setupControls.IsEnabled = !busy;
             if (setupStatus != null)
             {
                 setupStatus.Text = busy ? runtime.BuildStatus() : "";
@@ -436,6 +450,13 @@ namespace MonadoNext
 
         private void Home()
         {
+            if (!runtime.Ready)
+            {
+                Header("Set up Monado Next", "Build Xenoblade Chronicles: Definitive Edition – Nintendo Switch 2 Edition on this PC.");
+                Installation(Card("Game setup", "Choose your own decrypted Switch 2 Edition 2.0.0 NUP and a folder on a drive with at least 42 GiB free. Setup validates the file, downloads the tools, and builds the game."), true);
+                return;
+            }
+
             var hero = new Grid { Background = new LinearGradientBrush(
                 (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#1D2027"),
                 (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#342027"), 12), ClipToBounds = true };
@@ -459,40 +480,77 @@ namespace MonadoNext
             var setup = new StackPanel { Margin = new Thickness(16, 2, 16, 14) };
             content.Children.Add(new Expander { Header = "Installation", Foreground = TextColor,
                 FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 18, 0, 0),
-                IsExpanded = !runtime.Ready, Content = setup });
-            var install = Row(setup, "Installation folder", Field(runtime.Options.Install, true));
-            var input = Row(setup, "Game data", Field(runtime.Options.Dump, true));
-            var dlss = Toggle("Install NVIDIA DLSS Super Resolution for RTX", runtime.Options.DownloadDlss);
-            dlss.Click += (sender, e) => { runtime.Options.DownloadDlss = dlss.IsChecked == true; runtime.Save(); };
-            setup.Children.Add(dlss);
+                Content = setup });
+            Installation(setup, false);
+        }
+
+        private string InstallationFolder
+        {
+            get { return string.IsNullOrWhiteSpace(runtime.Options.Install)
+                ? System.IO.Path.Combine(runtime.Root, "Game files") : runtime.Options.Install; }
+        }
+
+        private void Installation(StackPanel setup, bool firstRun)
+        {
+            setupControls = setup;
+            string dump = runtime.Options.Dump;
+            var input = Row(setup, "Game data (.nup)", Field(File.Exists(dump) ? dump : "Choose your NUP file", true));
+            input.ToolTip = dump;
+            var install = Row(setup, "Installation folder", Field(InstallationFolder, true));
+            install.ToolTip = InstallationFolder;
+            var build = AsyncAction(firstRun ? "Validate and build" : "Build game", () => Build(false), firstRun);
+            build.IsEnabled = File.Exists(dump);
             setup.Children.Add(Buttons(
-                Action("Choose install folder", () => {
-                    string folder = PickFolder("Choose a Monado Next installation folder", runtime.Options.Install);
-                    if (folder == null) return;
-                    runtime.Options.Install = folder; runtime.Save(); install.Text = folder; UpdateStatus();
-                }),
                 Action("Choose NUP", () => {
                     string file = PickFile("Select Xenoblade Chronicles DE Switch 2 Edition 2.0.0", "NUP container|*.nup");
                     if (file == null) return;
-                    runtime.Options.Dump = file; runtime.Save(); input.Text = file;
+                    runtime.Options.Dump = file;
+                    runtime.Save();
+                    input.Text = file;
+                    input.ToolTip = file;
+                    build.IsEnabled = true;
                 }),
-                AsyncAction("Validate", () => Build(true)),
-                AsyncAction("Build game", () => Build(false))));
-            setupStatus = Caption("", 13, Accent, 7);
+                Action("Choose install folder", () => {
+                    string folder = PickFolder("Choose a Monado Next installation folder", InstallationFolder);
+                    if (folder == null) return;
+                    runtime.Options.Install = folder;
+                    runtime.Save();
+                    ShowPage(0);
+                })));
+            var dlss = Toggle("Install NVIDIA DLSS Super Resolution (optional, RTX only)", runtime.Options.DownloadDlss);
+            dlss.Click += (sender, e) => { runtime.Options.DownloadDlss = dlss.IsChecked == true; runtime.Save(); };
+            setup.Children.Add(dlss);
+            setup.Children.Add(firstRun ? Buttons(build) : Buttons(AsyncAction("Validate", () => Build(true)), build));
+            if (firstRun)
+            {
+                setupFeedback = Caption("", 13, TextColor, 7);
+                setup.Children.Add(setupFeedback);
+            }
+            setupStatus = Caption("", 13, Blue, 7);
             setup.Children.Add(setupStatus);
         }
 
         private async Task Build(bool verify)
         {
-            if (!File.Exists(runtime.Options.Dump)) { Report("Choose a NUP file."); return; }
-            if (!verify && string.IsNullOrWhiteSpace(runtime.Options.Install))
-            { Report("Choose an installation folder."); return; }
-            string install = string.IsNullOrWhiteSpace(runtime.Options.Install) ? runtime.Root : runtime.Options.Install;
+            if (!File.Exists(runtime.Options.Dump)) { Report("Choose a NUP file that Windows can access."); return; }
+            string install = InstallationFolder;
+            if (!verify)
+            {
+                runtime.Options.Install = install;
+                runtime.Save();
+            }
             var args = new List<string> { "-InstallDirectory", install, "-Nup", runtime.Options.Dump };
             if (verify) args.Add("-CheckOnly");
             if (!runtime.Options.DownloadDlss) args.Add("-NoStreamline");
-            await Run(() => runtime.PowerShell("Build-Game.ps1", args.ToArray()),
-                verify ? "Validating the NUP…" : "Building the Windows game. Progress is in setup/setup.log.");
+            bool built = false;
+            await Run(async () => {
+                string details = await runtime.PowerShell("Build-Game.ps1", args.ToArray());
+                if (verify) return details;
+                if (!runtime.Ready) throw new InvalidOperationException("Setup finished without the files needed to play. Check setup/setup.log in the installation folder.");
+                built = true;
+                return "Setup complete. Select Play game.";
+            }, verify ? "Validating the NUP…" : "Staging the setup tools and checking your NUP…",
+                () => { if (built) ShowPage(0); });
         }
 
         private async Task Launch(bool vanilla)

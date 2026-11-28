@@ -28,7 +28,7 @@ namespace MonadoNext
             Dump = "";
             Profile = "Vanilla";
             AutoBackup = true;
-            DownloadDlss = true;
+            DownloadDlss = false;
         }
     }
 
@@ -245,8 +245,12 @@ namespace MonadoNext
 
         public Task<string> PowerShell(string script, Action<string> append, params string[] arguments)
         {
-            string[] start = { "-NoLogo", "-NoProfile", "-File", Path.Combine(Root, "tools", script) };
-            return Command("pwsh.exe", start.Concat(arguments), append);
+            string shell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+            if (!File.Exists(shell)) throw new InvalidOperationException("Windows PowerShell is missing. Enable Windows PowerShell to use Monado Next setup and play.");
+            string[] start = { "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                "-File", Path.Combine(Root, "tools", script) };
+            string modules = Path.Combine(Path.GetDirectoryName(shell), "Modules");
+            return Command(shell, start.Concat(arguments), append, modules);
         }
 
         public async Task<string> LocalData(params string[] arguments)
@@ -263,7 +267,8 @@ namespace MonadoNext
                 m.Groups[1].Length * 2 + (m.Groups[2].Length == 0 ? 0 : 1)) + m.Groups[2].Value) + "\"";
         }
 
-        public static Task<string> Command(string executable, IEnumerable<string> args, Action<string> append)
+        private static Task<string> Command(string executable, IEnumerable<string> args, Action<string> append,
+            string powerShellModules = null)
         {
             return Task.Run(() => {
                 var start = new ProcessStartInfo(executable, string.Join(" ", args.Select(Quote)))
@@ -276,6 +281,8 @@ namespace MonadoNext
                     StandardErrorEncoding = Encoding.UTF8
                 };
                 start.EnvironmentVariables["PYTHONUTF8"] = "1";
+                // A launcher started from PowerShell 7 can inherit its incompatible modules.
+                if (powerShellModules != null) start.EnvironmentVariables["PSModulePath"] = powerShellModules;
                 var output = new StringBuilder();
                 using (var process = new Process { StartInfo = start })
                 {

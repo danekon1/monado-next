@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-#requires -Version 7.0
+#requires -Version 5.1
 param([string]$Directory = (Join-Path $PSScriptRoot '../.local/xcde-baseline'))
 
 $ErrorActionPreference = 'Stop'
@@ -20,7 +20,10 @@ $url = 'https://github.com/Duck912/xcde-ns2-recomp/releases/download/v0.1.0/xcde
 $expected = '6a38d15038908a2d1e89a2fc12fae532d7413e243ac007e2ef62aef3b7498afd'
 try {
     Write-Output 'Fetching the pinned Windows runtime and recompiler.'
-    Invoke-WebRequest -Uri $url -OutFile $zip -TimeoutSec 120
+    if ($PSVersionTable.PSEdition -eq 'Desktop') {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    }
+    Invoke-WebRequest -Uri $url -OutFile $zip -TimeoutSec 120 -UseBasicParsing
     if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) {
         throw 'The Windows baseline did not match the pinned SHA-256.'
     }
