@@ -23,9 +23,10 @@ Monado Next is an unofficial Windows PC launcher and recompiler for *Xenoblade C
 
 1. Extract the Windows x64 ZIP and open **Monado Next.exe**.
 2. Choose your own decrypted Switch 2 Edition 2.0.0 NUP and an empty install folder on a drive with at least **42 GiB** free.
-3. Select **Validate and build**, then select **Play game** when setup finishes. In-game settings are under **F1**.
+3. Select **Validate and build**. The launcher shows the current step, percentage, and estimated time remaining once it has enough progress to estimate.
+4. After the **Ready to play** prompt, select **Play game**. In-game settings are under **F1**.
 
-You'll need .NET Framework 4.8 and a Vulkan-capable graphics driver. If you already built the game with v0.1.0, keep using the same installation folder to retain your game data, settings, and saves.
+You'll need .NET Framework 4.8 and a Vulkan-capable graphics driver. If you already built the game with an earlier release, keep using the same installation folder to retain your game data, settings, and saves.
 
 ## What’s next
 

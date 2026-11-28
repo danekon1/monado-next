@@ -164,6 +164,91 @@ namespace MonadoNext
         }
     }
 
+    internal sealed class SetupProgress
+    {
+        private static readonly string[] Steps = { "tools", "doctor", "ingest", "lift", "link", "streamline", "done" };
+        private static readonly string[] Activities = {
+            "Preparing the build tools", "Checking system requirements", "Extracting game files",
+            "Preparing the game code", "Compiling the Windows game", "Installing NVIDIA DLSS", "Finishing setup"
+        };
+
+        // Approximate relative effort from a clean build. The compiler dominates the setup time.
+        private readonly int[] weights = { 12, 2, 54, 16, 315, 32, 4 };
+        private double fraction;
+        private DateTimeOffset? estimatedFinish;
+        public readonly DateTime StartedAt = DateTime.UtcNow;
+        public bool HasStatus { get; private set; }
+        public string Activity { get; private set; }
+        public int Percent { get { return Math.Min(99, (int)(fraction * 100)); } }
+
+        public SetupProgress(bool downloadDlss)
+        {
+            if (!downloadDlss) weights[5] = 0;
+            Activity = "Checking your NUP and preparing setup";
+        }
+
+        public void Observe(Dictionary<string, object> status)
+        {
+            if (status == null) return;
+            object state;
+            if (!status.TryGetValue("state", out state)) return;
+            if (Equals(state, "done"))
+            {
+                HasStatus = true;
+                Activity = "Finishing setup";
+                fraction = 0.99;
+                estimatedFinish = null;
+                return;
+            }
+            object step;
+            if (!Equals(state, "running") || !status.TryGetValue("step", out step)) return;
+            int index = Array.IndexOf(Steps, step as string);
+            if (index < 0) return;
+            HasStatus = true;
+
+            double part = 0;
+            object progress, rawPercent;
+            var details = status.TryGetValue("progress", out progress) ? progress as Dictionary<string, object> : null;
+            if (details != null && details.TryGetValue("percent", out rawPercent))
+            {
+                double value;
+                if (double.TryParse(Convert.ToString(rawPercent, CultureInfo.InvariantCulture), NumberStyles.Float,
+                    CultureInfo.InvariantCulture, out value) && value >= 0 && value <= 100)
+                    part = value / 100;
+            }
+
+            Activity = Activities[index];
+            if (Steps[index] == "link")
+            {
+                if (part == 1) Activity = "Finishing the Windows executable";
+                part *= 0.95;
+            }
+            double observed = (weights.Take(index).Sum() + weights[index] * part) / weights.Sum();
+            if (observed <= fraction) return;
+            fraction = observed;
+
+            // Update the estimate only when more work is measured. Keep it approximate when a stage stalls.
+            object rawStart, rawUpdate;
+            DateTimeOffset start, update;
+            if (fraction >= 0.12 && status.TryGetValue("started_at", out rawStart) &&
+                status.TryGetValue("updated_at", out rawUpdate) &&
+                DateTimeOffset.TryParse(rawStart as string, CultureInfo.InvariantCulture, DateTimeStyles.None, out start) &&
+                DateTimeOffset.TryParse(rawUpdate as string, CultureInfo.InvariantCulture, DateTimeStyles.None, out update) &&
+                (update - start).TotalSeconds >= 8)
+                estimatedFinish = update.AddSeconds((update - start).TotalSeconds * (1 - fraction) / fraction);
+        }
+
+        public string TimeRemaining(DateTimeOffset now)
+        {
+            if (Percent == 99) return "Almost done";
+            if (!estimatedFinish.HasValue || estimatedFinish.Value <= now) return "Estimating time remaining…";
+            var remaining = estimatedFinish.Value - now;
+            if (remaining.TotalMinutes < 1) return "Less than a minute left";
+            if (remaining.TotalMinutes < 2) return "About 1 minute left";
+            return string.Format(CultureInfo.CurrentCulture, "About {0:0} minutes left", remaining.TotalMinutes);
+        }
+    }
+
     internal sealed class Runtime
     {
         private static readonly Regex Present = new Regex(@"last 600 presents: frame (\d+) us \(max (\d+), (\d+) over 100 ms\)");
@@ -219,21 +304,16 @@ namespace MonadoNext
 
         public string ProfileMods { get { return DataPath("profiles", Options.Profile, "mods"); } }
 
-        public string BuildStatus()
+        public Dictionary<string, object> ReadBuildStatus(DateTime startedAt)
         {
-            if (string.IsNullOrWhiteSpace(Options.Install)) return "";
+            if (string.IsNullOrWhiteSpace(Options.Install)) return null;
             string path = RunPath("setup", "status.json");
-            if (!File.Exists(path)) return "";
             try {
-                var data = Json.Deserialize<Dictionary<string, object>>(LocalFiles.Tail(path, 32768));
-                if (Convert.ToString(data["state"]) != "running") return "";
-                var steps = (object[]) data["steps"];
-                int done = steps.OfType<Dictionary<string, object>>().Count(step => Convert.ToString(step["state"]) == "done");
-                return done.ToString(CultureInfo.InvariantCulture) + "/7 steps  ·  " +
-                    Convert.ToString(data["step"]) + "  ·  " + Convert.ToString(data["note"]);
+                if (File.GetLastWriteTimeUtc(path) < startedAt) return null;
+                return Json.Deserialize<Dictionary<string, object>>(LocalFiles.Tail(path, 32768));
             } catch (Exception error) {
-                if (error is InvalidOperationException || error is IOException || error is KeyNotFoundException ||
-                    error is ArgumentException || error is InvalidCastException) return "";
+                if (error is InvalidOperationException || error is IOException || error is UnauthorizedAccessException ||
+                    error is ArgumentException) return null;
                 throw;
             }
         }

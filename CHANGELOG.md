@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.1.2
+
+- Added a setup progress bar, percent complete, an estimated time remaining, and the current stage below **Validate and build**.
+- Added a **Ready to play** prompt after a successful installation.
+
 ## v0.1.1
 
 - Fixed NUP validation, build, and play on Windows desktops where `pwsh.exe` is absent from PATH. The launcher uses built-in Windows PowerShell.

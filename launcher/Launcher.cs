@@ -170,7 +170,11 @@ namespace MonadoNext
         private TextBlock live;
         private StackPanel setupControls;
         private TextBlock setupFeedback;
-        private TextBlock setupStatus;
+        private StackPanel setupProgressPanel;
+        private TextBlock setupProgressSummary;
+        private TextBlock setupActivity;
+        private ProgressBar setupProgressBar;
+        private SetupProgress setupProgress;
         private TextBlock playStatus;
         private Button play;
         private bool busy;
@@ -371,7 +375,7 @@ namespace MonadoNext
             scroller.ScrollToTop();
             refreshSharedSettings = null;
             live = null; play = null; playStatus = null;
-            setupControls = null; setupFeedback = null; setupStatus = null;
+            setupControls = null; setupFeedback = null; setupProgressPanel = null;
             for (int i = 0; i < nav.Length; i++)
             {
                 nav[i].Background = i == page ? Active : RailColor;
@@ -429,10 +433,18 @@ namespace MonadoNext
                 try { live.Text = runtime.Metrics(); }
                 catch (IOException) { live.Text = "Waiting for renderer log."; }
             if (setupControls != null) setupControls.IsEnabled = !busy;
-            if (setupStatus != null)
+            if (setupProgressPanel != null)
             {
-                setupStatus.Text = busy ? runtime.BuildStatus() : "";
-                setupStatus.Visibility = setupStatus.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+                bool installing = busy && setupProgress != null;
+                setupProgressPanel.Visibility = installing ? Visibility.Visible : Visibility.Collapsed;
+                if (installing)
+                {
+                    setupProgress.Observe(runtime.ReadBuildStatus(setupProgress.StartedAt));
+                    setupProgressSummary.Text = setupProgress.Percent + "%  ·  " + setupProgress.TimeRemaining(DateTimeOffset.UtcNow);
+                    setupProgressBar.IsIndeterminate = !setupProgress.HasStatus;
+                    setupProgressBar.Value = setupProgress.Percent;
+                    setupActivity.Text = setupProgress.Activity;
+                }
             }
         }
 
@@ -492,15 +504,17 @@ namespace MonadoNext
 
         private void Installation(StackPanel setup, bool firstRun)
         {
-            setupControls = setup;
+            var form = new StackPanel();
+            setupControls = form;
+            setup.Children.Add(form);
             string dump = runtime.Options.Dump;
-            var input = Row(setup, "Game data (.nup)", Field(File.Exists(dump) ? dump : "Choose your NUP file", true));
+            var input = Row(form, "Game data (.nup)", Field(File.Exists(dump) ? dump : "Choose your NUP file", true));
             input.ToolTip = dump;
-            var install = Row(setup, "Installation folder", Field(InstallationFolder, true));
+            var install = Row(form, "Installation folder", Field(InstallationFolder, true));
             install.ToolTip = InstallationFolder;
             var build = AsyncAction(firstRun ? "Validate and build" : "Build game", () => Build(false), firstRun);
             build.IsEnabled = File.Exists(dump);
-            setup.Children.Add(Buttons(
+            form.Children.Add(Buttons(
                 Action("Choose NUP", () => {
                     string file = PickFile("Select Xenoblade Chronicles DE Switch 2 Edition 2.0.0", "NUP container|*.nup");
                     if (file == null) return;
@@ -519,15 +533,24 @@ namespace MonadoNext
                 })));
             var dlss = Toggle("Install NVIDIA DLSS Super Resolution (optional, RTX only)", runtime.Options.DownloadDlss);
             dlss.Click += (sender, e) => { runtime.Options.DownloadDlss = dlss.IsChecked == true; runtime.Save(); };
-            setup.Children.Add(dlss);
-            setup.Children.Add(firstRun ? Buttons(build) : Buttons(AsyncAction("Validate", () => Build(true)), build));
+            form.Children.Add(dlss);
+            form.Children.Add(firstRun ? Buttons(build) : Buttons(AsyncAction("Validate", () => Build(true)), build));
+
+            setupProgressPanel = new StackPanel { Margin = new Thickness(0, 10, 0, 0), Visibility = Visibility.Collapsed };
+            setupProgressSummary = Caption("", 13, TextColor, 0, true);
+            setupProgressBar = new ProgressBar { Minimum = 0, Maximum = 100, Height = 9,
+                Margin = new Thickness(0, 7, 0, 0), Foreground = Blue, Background = ControlColor, BorderBrush = Line };
+            AutomationName(setupProgressBar, "Installation progress");
+            setupActivity = Caption("", 13, Muted, 7);
+            setupProgressPanel.Children.Add(setupProgressSummary);
+            setupProgressPanel.Children.Add(setupProgressBar);
+            setupProgressPanel.Children.Add(setupActivity);
+            setup.Children.Add(setupProgressPanel);
             if (firstRun)
             {
                 setupFeedback = Caption("", 13, TextColor, 7);
                 setup.Children.Add(setupFeedback);
             }
-            setupStatus = Caption("", 13, Blue, 7);
-            setup.Children.Add(setupStatus);
         }
 
         private async Task Build(bool verify)
@@ -543,14 +566,21 @@ namespace MonadoNext
             if (verify) args.Add("-CheckOnly");
             if (!runtime.Options.DownloadDlss) args.Add("-NoStreamline");
             bool built = false;
-            await Run(async () => {
-                string details = await runtime.PowerShell("Build-Game.ps1", args.ToArray());
-                if (verify) return details;
-                if (!runtime.Ready) throw new InvalidOperationException("Setup finished without the files needed to play. Check setup/setup.log in the installation folder.");
-                built = true;
-                return "Setup complete. Select Play game.";
-            }, verify ? "Validating the NUP…" : "Staging the setup tools and checking your NUP…",
-                () => { if (built) ShowPage(0); });
+            if (!verify) setupProgress = new SetupProgress(runtime.Options.DownloadDlss);
+            try
+            {
+                await Run(async () => {
+                    string details = await runtime.PowerShell("Build-Game.ps1", args.ToArray());
+                    if (verify) return details;
+                    if (!runtime.Ready) throw new InvalidOperationException("Setup finished without the files needed to play. Check setup/setup.log in the installation folder.");
+                    built = true;
+                    return "Setup complete. Select Play game.";
+                }, verify ? "Validating the NUP…" : "", () => { if (built) ShowPage(0); });
+            }
+            finally { setupProgress = null; }
+            if (built && IsLoaded)
+                MessageBox.Show(this, "Installation is complete. Select Play game to start.", "Ready to play",
+                    MessageBoxButton.OK, MessageBoxImage.Information);
         }
 
         private async Task Launch(bool vanilla)
