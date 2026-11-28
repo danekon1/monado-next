@@ -112,23 +112,7 @@ if ($code -ne 0 -or !(Test-MainSites)) {
     throw 'The build finished without the required native timing and cheat hooks.'
 }
 
-# A local package can pair the pinned upstream executable with Monado Next's interface runtime.
-$runtime = Join-Path $PSScriptRoot '../runtime/xc2_rt.dll'
-if (!(Test-Path -LiteralPath $runtime -PathType Leaf)) {
-    $runtime = Join-Path $PSScriptRoot '../dist/current/runtime/xc2_rt.dll'
-}
-if (Test-Path -LiteralPath $runtime -PathType Leaf) {
-    $installed = Join-Path $destination 'xc2_rt.dll'
-    $backup = Join-Path $destination 'xc2_rt.upstream-v0.1.0.dll'
-    if (!(Test-Path -LiteralPath $backup -PathType Leaf)) { Copy-Item -LiteralPath $installed -Destination $backup }
-    $pending = Join-Path $destination ('xc2_rt.' + [Guid]::NewGuid().ToString('N') + '.tmp')
-    try {
-        Copy-Item -LiteralPath $runtime -Destination $pending
-        [IO.File]::Replace($pending, $installed, [NullString]::Value)
-    } finally {
-        if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending }
-    }
-}
+& "$PSScriptRoot/Sync-MonadoRuntime.ps1" -InstallDirectory $destination -KeepUpstreamBackup
 $null = New-Item -ItemType Directory -Path (Split-Path -Parent $marker) -Force
 "$sitesHash $((Get-FileHash -LiteralPath $installedExe -Algorithm SHA256).Hash)" | Set-Content -LiteralPath $marker -Encoding ascii
 exit 0

@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.1.3
+
+- Restored standard 60 FPS pacing and removed the frame-rate selector after reproducing a New Game loading crash with experimental 120 FPS. Existing settings also run at 60 FPS.
+- Updates the bundled runtime when launching a verified existing Monado Next build.
+
 ## v0.1.2
 
 - Added a setup progress bar, percent complete, an estimated time remaining, and the current stage below **Validate and build**.

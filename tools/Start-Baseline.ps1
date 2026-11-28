@@ -51,6 +51,7 @@ $sites = Join-Path $root 'config/sites-main.txt'
 if ((Test-Path -LiteralPath $sitesMarker -PathType Leaf) -and
     (Test-Path -LiteralPath $sites -PathType Leaf) -and
     ((Get-Content -LiteralPath $sitesMarker -Raw).Trim() -eq "$((Get-FileHash -LiteralPath $sites -Algorithm SHA256).Hash) $((Get-FileHash -LiteralPath $game -Algorithm SHA256).Hash)")) {
+    & "$PSScriptRoot/Sync-MonadoRuntime.ps1" -InstallDirectory $runDirectory
     $environment['NXRT_MONADO_BUILT_IN_SITES'] = '1'
 }
 $environment['NXRT_MONADO_PROMPT_DEVICE'] = Join-Path $runDirectory 'monado-data/prompt-device.txt'

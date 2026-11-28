@@ -36,7 +36,7 @@ try {
         }
     }
     foreach ($script in 'Build-Game.ps1','Build-Launcher.ps1','Package-Launcher.ps1','Get-Baseline.ps1',
-        'Start-Baseline.ps1','check_nup.py','local_data.py','prompt_atlases.py') {
+        'Start-Baseline.ps1','Sync-MonadoRuntime.ps1','check_nup.py','local_data.py','prompt_atlases.py') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $script) -Destination "$package/tools"
     }
     $zip = Join-Path $dist "Monado-Next-$version-Windows-x64.zip"

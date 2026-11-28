@@ -630,9 +630,6 @@ namespace MonadoNext
             Func<Tuple<DateTime, DateTime>> readVersion = () => Tuple.Create(
                 File.GetLastWriteTimeUtc(runtime.RunPath("nxrt.ini")), File.GetLastWriteTimeUtc(runtime.RunPath("controls.ini")));
             var version = readVersion();
-            var frameRate = GraphicsRow(panel, "Frame rate", ini.Get("nvnhle", "frame_rate", "60"),
-                Choice("60", "60 FPS", "Use the standard frame rate."),
-                Choice("120", "120 FPS (experimental)", "Target up to 120 FPS. The actual rate depends on your PC and scene. Menu, combat and cutscene timing still need playthrough testing."));
             var resolution = GraphicsRow(panel, "Target resolution", ini.Get("am", "resolution", ""),
                 Choice("", "Game default", "Use the game's default resolution. Individual scenes can choose a lower size."),
                 Choice("1280x720", "720p  ·  1280 × 720", "Requests the smallest output size for lighter rendering."),
@@ -723,7 +720,7 @@ namespace MonadoNext
             upscaler.SelectionChanged += (sender, e) => refreshModel();
             refreshModel();
             bool edited = false;
-            foreach (var box in new[] { frameRate, resolution, window, upscaler, sceneResolution, motionBlur, anisotropy, sync, scale, model })
+            foreach (var box in new[] { resolution, window, upscaler, sceneResolution, motionBlur, anisotropy, sync, scale, model })
                 box.SelectionChanged += (sender, e) => edited = true;
             refreshSharedSettings = () => { if (!edited && !version.Equals(readVersion())) ShowPage(1); };
             panel.Children.Add(Buttons(Action("Save graphics settings", () => {
@@ -737,7 +734,6 @@ namespace MonadoNext
                     throw new InvalidOperationException("Install the optional NVIDIA DLSS component under Installation first.");
                 var config = new Ini(runtime.RunPath("nxrt.ini"));
                 config.Set("am", "resolution", resolution.SelectedIndex == 0 ? null : (string)resolution.SelectedValue);
-                config.Set("nvnhle", "frame_rate", (string)frameRate.SelectedValue);
                 config.Set("nvnhle", "scene_resolution", (string)sceneResolution.SelectedValue);
                 config.Set("nvnhle", "motion_blur", (string)motionBlur.SelectedValue);
                 config.Set("nvnhle", "anisotropy", (string)anisotropy.SelectedValue);

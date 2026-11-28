@@ -14,7 +14,7 @@ Monado Next is an unofficial Windows PC launcher and recompiler for *Xenoblade C
 
 - **Set up from one screen.** Choose your game dump and an install folder. The launcher checks the file, downloads the tools it needs, and builds the game on your PC.
 - **Tune the graphics.** Pick a Low, Medium, High, or Ultra preset in the launcher or the in-game **F1** menu. Adjust resolution, texture filtering, and motion blur individually, and enable DLSS Super Resolution on supported NVIDIA RTX cards. Graphics changes apply when you restart the game.
-- **Choose your frame rate.** Target **60 FPS** by default or try **120 FPS (experimental)**.
+- **Play at the standard 60 FPS target.**
 - **See familiar button prompts.** Pick Nintendo Switch, Xbox, PlayStation, or keyboard icons. The F1 guide follows your input during play, and shared in-game prompts update at the next launch.
 - **Try mods and cheats.** Create profiles, import supported game-file mods and compatible cheats, or try the built-in **High jump** toggle. Use **Play without mods** to skip your mod profile.
 - **Back up saves and check performance.** Create or restore a save snapshot, and use **Diagnostics** to see how smoothly the game is rendering.
@@ -26,7 +26,7 @@ Monado Next is an unofficial Windows PC launcher and recompiler for *Xenoblade C
 3. Select **Validate and build**. The launcher shows the current step, percentage, and estimated time remaining once it has enough progress to estimate.
 4. After the **Ready to play** prompt, select **Play game**. In-game settings are under **F1**.
 
-You'll need .NET Framework 4.8 and a Vulkan-capable graphics driver. If you already built the game with an earlier release, keep using the same installation folder to retain your game data, settings, and saves.
+You'll need .NET Framework 4.8 and a Vulkan-capable graphics driver. If you already built the game with an earlier Monado Next release, select the same installation folder. The launcher updates the runtime on the next play and keeps your game data, settings, and saves.
 
 ## What’s next
 

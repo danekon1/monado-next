@@ -35,18 +35,6 @@
   ],
   "settings": [
     {
-      "id": "frame_rate",
-      "label": "Frame rate",
-      "group": "Graphics",
-      "in": "graphics",
-      "help": "Choose a frame rate target for the next launch. Experimental 120 FPS still needs full playthrough testing.",
-      "choices": [
-        { "label": "60 FPS", "set": { "nvnhle/frame_rate": "60" } },
-        { "label": "120 FPS (experimental)", "set": { "nvnhle/frame_rate": "120" } }
-      ],
-      "defaults": { "nvnhle/frame_rate": "60" }
-    },
-    {
       "id": "preset",
       "label": "Graphics preset",
       "group": "Graphics",

@@ -1,5 +1,5 @@
 diff --git a/third_party/fefw-recomp/MODIFICATIONS.md b/third_party/fefw-recomp/MODIFICATIONS.md
-index b351dbc..ea71538 100644
+index b351dbc..b4c08fa 100644
 --- a/third_party/fefw-recomp/MODIFICATIONS.md
 +++ b/third_party/fefw-recomp/MODIFICATIONS.md
 @@ -277,3 +277,10 @@ git log --oneline 6f1d964..HEAD -- third_party/fefw-recomp
@@ -12,7 +12,7 @@ index b351dbc..ea71538 100644
 +- Mount locally generated Monado Next prompts and graphics settings on the base and Switch 2 upgrade RomFS layers.
 +- Run build-matched runtime cheats on the NVN-HLE guest present path. Expose live profile toggles in F1 and restrict active reads and writes to permitted guest mappings.
 +- Add a separately verified Switch 2 Edition High jump hook. It is off by default and changes the existing jump impulse argument only when the rebuilt game calls the checked site.
-+- Add Monado Next's opt-in 120 FPS target using the checked XC:DE frame-limiter site and NVN-HLE display pacing. The host clock keeps its original rate, and 60 FPS remains the default.
++- Use the standard 60 FPS target in Monado Next v0.1.3. The experimental frame limiter used by earlier releases is paused after a New Game loading crash.
 diff --git a/third_party/fefw-recomp/runtime/include/nxrt/cheats.h b/third_party/fefw-recomp/runtime/include/nxrt/cheats.h
 index 127f07e..777fc97 100644
 --- a/third_party/fefw-recomp/runtime/include/nxrt/cheats.h
@@ -592,19 +592,18 @@ index 1ecf888..de952ea 100644
  }
  
 diff --git a/third_party/fefw-recomp/runtime/src/gfx/nvn/nvn_n2den.cpp b/third_party/fefw-recomp/runtime/src/gfx/nvn/nvn_n2den.cpp
-index 44193eb..58a8152 100644
+index 44193eb..10c3811 100644
 --- a/third_party/fefw-recomp/runtime/src/gfx/nvn/nvn_n2den.cpp
 +++ b/third_party/fefw-recomp/runtime/src/gfx/nvn/nvn_n2den.cpp
-@@ -23,13 +23,16 @@
+@@ -23,6 +23,7 @@
  
  #include "nvnhle/embed.h"
  #include "nxrt/abi.h"
 +#include "nxrt/cheats.h"
  #include "nxrt/config.h"
  #include "nxrt/dispatch.h"
-+#include "nxrt/hooks.h"
  #include "nxrt/kernel.h"
- #include "nxrt/log.h"
+@@ -30,6 +31,7 @@
  #include "nxrt/memory.h"
  #include "nxrt/nvn.h"
  #include "nxrt/overlay.h"
@@ -612,44 +611,11 @@ index 44193eb..58a8152 100644
  
  namespace nxrt::nvn::n2den {
  namespace {
-@@ -42,9 +45,45 @@ std::atomic<bool> g_active{false};
+@@ -42,9 +44,12 @@ std::atomic<bool> g_active{false};
  std::mutex g_mu;
  std::unordered_map<std::string, uint64_t> g_addresses;  // name -> thunk address
  size_t g_next_slot = 0;
 +std::atomic<size_t> g_present_slot{kSlots};
-+constexpr uint64_t kPacingSite = mem::kMainBase + 0x97970c;
-+uint32_t g_pacing_hook = 0;
-+
-+void SetExperimentalFramePeriod(::Ctx* c, uint64_t, void*) {
-+    // This is the game's wait-period multiplier. Its clocks still measure wall time.
-+    if (c->x[8] != 0x3f7f3b64u) return;
-+    c->x[8] = 0x3eff3b64u;
-+    static std::atomic<bool> reported{false};
-+    if (!reported.exchange(true, std::memory_order_relaxed))
-+        NXLOG_I(kTag, "120 FPS (experimental): native frame-limiter hook active");
-+}
-+
-+bool SetExperimentalPacing(uint64_t program_id) {
-+    if (config_get_int("nvnhle", "frame_rate", 60) != 120) return false;
-+    constexpr std::array<uint32_t, 3> original{0x72a7efe8, 0x1e270109, 0x1400000d};
-+    constexpr uint64_t first = kPacingSite - sizeof(uint32_t);
-+    if (program_id != 0x0400FF500E34A001ull || !config_get_bool("monado", "built_in_sites", false) ||
-+        !mem::is_mapped(first, sizeof original) ||
-+        std::memcmp(reinterpret_cast<const void*>(first), original.data(), sizeof original) != 0) {
-+        NXLOG_W(kTag, "120 FPS requires the Monado Next build with its timing hook. Using 60 FPS.");
-+        return false;
-+    }
-+    // Set both the virtual display period and the game wait period. The probe
-+    // confirmed that changing the virtual display alone leaves the game at 60.
-+    if (N2denNvnhle::SetSetting("frame_pacing_mode", "Target_120") &&
-+        N2denNvnhle::SetSetting("use_speed_limit", "true") &&
-+        N2denNvnhle::SetSetting("speed_limit", "200")) return true;
-+    N2denNvnhle::SetSetting("frame_pacing_mode", "Target_60");
-+    N2denNvnhle::SetSetting("use_speed_limit", "true");
-+    N2denNvnhle::SetSetting("speed_limit", "100");
-+    NXLOG_W(kTag, "The renderer rejected 120 FPS. Using 60 FPS.");
-+    return false;
-+}
  
  template <size_t I>
  void Trampoline(::Ctx* c) {
@@ -658,7 +624,7 @@ index 44193eb..58a8152 100644
      N2denNvnhle::GuestRegisters r;
      static_assert(sizeof(r.x) == sizeof(c->x) && sizeof(r.v) == sizeof(c->v));
      std::memcpy(r.x, c->x, sizeof(r.x));
-@@ -75,6 +114,8 @@ uint64_t Resolve(const char* name) {
+@@ -75,6 +80,8 @@ uint64_t Resolve(const char* name) {
          return 0;
      }
      const size_t slot = g_next_slot++;
@@ -667,7 +633,7 @@ index 44193eb..58a8152 100644
      g_ids[slot].store(id, std::memory_order_relaxed);
      const std::string thunk_name = std::string{"n2den/"} + name;
      const uint64_t address = hle_register(thunk_name.c_str(), g_table[slot]);
-@@ -132,6 +173,13 @@ void ApplyConfiguredSettings() {
+@@ -132,6 +139,13 @@ void ApplyConfiguredSettings() {
          if (!known) NXLOG_W("n2den", "[nvnhle] %s = %s is not one of its values: NVN-HLE's default", m.ini, v.c_str());
      }
      // The DLSS model is read once, from the environment (nvn_dlss.cpp Preset): default K, "default" = the driver's choice
@@ -681,32 +647,14 @@ index 44193eb..58a8152 100644
      std::string model = config_get_str("nvnhle", "dlss_model", "K");
      if (!std::getenv("EDEN_NX2_DLSS_PRESET")) _putenv_s("EDEN_NX2_DLSS_PRESET", model == "default" ? "default" : model.substr(0, 1).c_str());
  }
-@@ -186,11 +234,14 @@ bool start(const StartDesc& desc, std::string* error) {
-     info.host.unmap_view = UnmapView;
-     std::string err;
-     ApplyConfiguredSettings();
-+    const bool experimental_pacing = SetExperimentalPacing(info.program_id);
-     if (!N2denNvnhle::Start(info, &err)) {
-         NXLOG_E(kTag, "n2den NVN-HLE failed to start: %s", err.c_str());
+@@ -191,6 +205,7 @@ bool start(const StartDesc& desc, std::string* error) {
          if (error) *error = err;
          return false;
      }
-+    if (experimental_pacing) g_pacing_hook = hook_add_inline(kPacingSite, SetExperimentalFramePeriod);
-+    NXLOG_I(kTag, "Frame rate target: %s", experimental_pacing ? "120 FPS (experimental)" : "60 FPS");
++    NXLOG_I(kTag, "Frame rate target: 60 FPS");
      g_active.store(true, std::memory_order_release);
      set_proc_resolver(&Resolve);
      NXLOG_I(kTag, "n2den NVN-HLE started: %zu NVN functions, %ux%u", N2denNvnhle::FunctionCount(), desc.width, desc.height);
-@@ -202,6 +253,10 @@ bool start(const StartDesc& desc, std::string* error) {
- 
- void stop() {
-     if (!g_active.exchange(false)) return;
-+    if (g_pacing_hook) {
-+        hook_remove(g_pacing_hook);
-+        g_pacing_hook = 0;
-+    }
-     set_proc_resolver(nullptr);
-     N2denNvnhle::Stop();
- }
 diff --git a/third_party/fefw-recomp/runtime/src/gfx/play/pad_map.cpp b/third_party/fefw-recomp/runtime/src/gfx/play/pad_map.cpp
 index c29be91..7b0db89 100644
 --- a/third_party/fefw-recomp/runtime/src/gfx/play/pad_map.cpp
@@ -908,7 +856,7 @@ index b101df8..ed6d606 100644
      G& st = g();
      st.ext_pad_buttons.store(buttons, std::memory_order_relaxed);
 diff --git a/third_party/fefw-recomp/runtime/src/gfx/play/play_ui.cpp b/third_party/fefw-recomp/runtime/src/gfx/play/play_ui.cpp
-index c5593e1..f62b98f 100644
+index c5593e1..91651c3 100644
 --- a/third_party/fefw-recomp/runtime/src/gfx/play/play_ui.cpp
 +++ b/third_party/fefw-recomp/runtime/src/gfx/play/play_ui.cpp
 @@ -1,6 +1,6 @@
@@ -971,13 +919,13 @@ index c5593e1..f62b98f 100644
  const ImU32 kColOrange = IM_COL32(242, 168, 78, 255);
  const ImU32 kColWhite = IM_COL32(242, 246, 250, 255);
  const ImU32 kColDim = IM_COL32(150, 170, 190, 255);
-@@ -203,7 +209,27 @@ constexpr SwitchButton kSwitchButtons[] = {
+@@ -203,7 +209,26 @@ constexpr SwitchButton kSwitchButtons[] = {
  constexpr int kSwitchButtonCount = static_cast<int>(sizeof kSwitchButtons / sizeof kSwitchButtons[0]);
  
  // ---- Working state ------------------------------------------------------------------------------------------------------------------
 +struct NvnOptions {
 +    std::string resolution, upscaler = "console", model = "K", filter = "bilinear", sync = "mailbox";
-+    std::string anisotropy = "X16", scene_resolution = "dynamic", motion_blur = "game", frame_rate = "60";
++    std::string anisotropy = "X16", scene_resolution = "dynamic", motion_blur = "game";
 +};
 +
 +NvnOptions load_nvn_options() {
@@ -990,7 +938,6 @@ index c5593e1..f62b98f 100644
 +        config_get_str("nvnhle", "anisotropy", "X16"),
 +        config_get_str("nvnhle", "scene_resolution", "dynamic"),
 +        config_get_str("nvnhle", "motion_blur", "game"),
-+        config_get_str("nvnhle", "frame_rate", "60"),
 +    };
 +}
 +
@@ -999,7 +946,7 @@ index c5593e1..f62b98f 100644
      bool loaded = false;
      bool dirty = false;
      Settings edit;
-@@ -220,7 +246,7 @@ struct Page {
+@@ -220,7 +245,7 @@ struct Page {
      double monitors_at = -1e9;
      std::vector<std::string> audio_devices;
      bool audio_loaded = false;
@@ -1008,7 +955,7 @@ index c5593e1..f62b98f 100644
  };
  
  void mark(Page& p) { p.dirty = true; }
-@@ -305,6 +331,31 @@ void apply_now(UiHost& host, Page& p) {
+@@ -305,6 +330,30 @@ void apply_now(UiHost& host, Page& p) {
      stop_rebind(host, p);
      p.edit.fps = host.settings().fps;
      sanitize(p.edit);
@@ -1026,7 +973,6 @@ index c5593e1..f62b98f 100644
 +        add("nvnhle", "anisotropy", saved.anisotropy, p.nvnhle.anisotropy);
 +        add("nvnhle", "scene_resolution", saved.scene_resolution, p.nvnhle.scene_resolution);
 +        add("nvnhle", "motion_blur", saved.motion_blur, p.nvnhle.motion_blur);
-+        add("nvnhle", "frame_rate", saved.frame_rate, p.nvnhle.frame_rate);
 +        std::string error;
 +        if (!config_write(changes, &error)) {
 +            set_notice(p, error, true);
@@ -1040,7 +986,7 @@ index c5593e1..f62b98f 100644
      host.apply(p.edit);
      p.dirty = false;
      set_notice(p, tr("设置已应用并保存", "Settings applied and saved"), false);
-@@ -313,6 +364,7 @@ void apply_now(UiHost& host, Page& p) {
+@@ -313,6 +362,7 @@ void apply_now(UiHost& host, Page& p) {
  void revert_to_saved(UiHost& host, Page& p) {
      stop_rebind(host, p);
      p.edit = host.settings();
@@ -1048,7 +994,7 @@ index c5593e1..f62b98f 100644
      p.edit.fps = host.settings().fps;
      extras::set_picture_live(p.edit.extras.picture);
      refresh_out_text(p);
-@@ -323,6 +375,7 @@ void revert_to_saved(UiHost& host, Page& p) {
+@@ -323,6 +373,7 @@ void revert_to_saved(UiHost& host, Page& p) {
  void load_factory(UiHost& host, Page& p) {
      stop_rebind(host, p);
      p.edit = host.factory();
@@ -1056,7 +1002,7 @@ index c5593e1..f62b98f 100644
      p.edit.fps = host.settings().fps;
      extras::set_picture_live(p.edit.extras.picture);
      refresh_out_text(p);
-@@ -547,25 +600,26 @@ void pane_end(const LiveStatus& live) {
+@@ -547,25 +598,26 @@ void pane_end(const LiveStatus& live) {
      avail.y = std::max(px(120.0f), avail.y - g_pane.bottom_reserve);
      const float gap = px(22.0f);
      ImGui::GetWindowDrawList()->AddLine(ImVec2(p.x + gap * 0.5f, p.y + px(4.0f)),
@@ -1088,7 +1034,7 @@ index c5593e1..f62b98f 100644
              ImGui::TextWrapped("%s", g_pane.shown.title.c_str());
              ImGui::PopStyleColor();
              if (g_pane.shown.restart) {
-@@ -573,7 +627,7 @@ void pane_end(const LiveStatus& live) {
+@@ -573,7 +625,7 @@ void pane_end(const LiveStatus& live) {
                  ImGui::TextUnformatted(tr("● 需重启游戏后生效", "● Applies after restart"));
                  ImGui::PopStyleColor();
              } else if (g_pane.shown.live) {
@@ -1097,7 +1043,7 @@ index c5593e1..f62b98f 100644
                  ImGui::TextUnformatted(tr("● 修改后实时生效", "● Applies live"));
                  ImGui::PopStyleColor();
              }
-@@ -595,48 +649,53 @@ void pane_end(const LiveStatus& live) {
+@@ -595,48 +647,53 @@ void pane_end(const LiveStatus& live) {
          const float cw = ImGui::GetContentRegionAvail().x;
          const float ch = std::max(px(110.0f), ImGui::GetContentRegionAvail().y);
          ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -1184,7 +1130,7 @@ index c5593e1..f62b98f 100644
  
          ImGui::EndChild();
      }
-@@ -648,13 +707,13 @@ void pane_end(const LiveStatus& live) {
+@@ -648,13 +705,13 @@ void pane_end(const LiveStatus& live) {
  void card_group(const char* zh, const char* en) {
      ImGui::Spacing();
      const char* title = tr(zh, en);
@@ -1200,7 +1146,7 @@ index c5593e1..f62b98f 100644
      ImGui::Dummy(ImVec2(0.0f, px(2.0f)));
  }
  
-@@ -727,10 +786,10 @@ int draw_card_raw(const char* id, const char* label, const char* value, const ch
+@@ -727,10 +784,10 @@ int draw_card_raw(const char* id, const char* label, const char* value, const ch
      const float pad = px(15.0f);
      const bool hi = hov || foc;
  
@@ -1214,7 +1160,7 @@ index c5593e1..f62b98f 100644
      dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), bg, r);
      dl->AddRect(p, ImVec2(p.x + w, p.y + h), brd, r, 0, hi ? 1.8f : 1.0f);
  
-@@ -743,7 +802,7 @@ int draw_card_raw(const char* id, const char* label, const char* value, const ch
+@@ -743,7 +800,7 @@ int draw_card_raw(const char* id, const char* label, const char* value, const ch
          dl->AddRectFilled(ImVec2(bx0, by), ImVec2(bx1, by + px(2.5f)), IM_COL32(255, 255, 255, 28), px(2.0f));
          if (t > 0.001f)
              dl->AddRectFilled(ImVec2(bx0, by), ImVec2(bx0 + (bx1 - bx0) * t, by + px(2.5f)),
@@ -1223,7 +1169,7 @@ index c5593e1..f62b98f 100644
      }
  
      const float ty = p.y + ((restart || live) ? fs * 0.28f : (h - fs) * 0.5f);
-@@ -757,7 +816,7 @@ int draw_card_raw(const char* id, const char* label, const char* value, const ch
+@@ -757,7 +814,7 @@ int draw_card_raw(const char* id, const char* label, const char* value, const ch
          const float val_w = ImGui::CalcTextSize(value).x;
          const float rx = right - aw;
          const float lx = rx - agap - val_w - agap - aw;
@@ -1232,7 +1178,7 @@ index c5593e1..f62b98f 100644
          dl->AddTriangleFilled(ImVec2(lx, cy), ImVec2(lx + aw, cy - aw * 0.8f), ImVec2(lx + aw, cy + aw * 0.8f), ac);
          dl->AddTriangleFilled(ImVec2(rx + aw, cy), ImVec2(rx, cy - aw * 0.8f), ImVec2(rx, cy + aw * 0.8f), ac);
          if (clicked && !disabled) {
-@@ -770,7 +829,7 @@ int draw_card_raw(const char* id, const char* label, const char* value, const ch
+@@ -770,7 +827,7 @@ int draw_card_raw(const char* id, const char* label, const char* value, const ch
  
      if (value && value[0]) {
          const float vw = ImGui::CalcTextSize(value).x;
@@ -1241,7 +1187,7 @@ index c5593e1..f62b98f 100644
          dl->AddText(ImVec2(right - vw, ty), vc, value);
      }
  
-@@ -903,7 +962,7 @@ void tab_display(const LiveStatus& live, Page& p, float bottom_h) {
+@@ -903,7 +960,7 @@ void tab_display(const LiveStatus& live, Page& p, float bottom_h) {
      pane_begin("tab_display", bottom_h);
  
      card_group("窗口与输出", "Window & Output");
@@ -1250,7 +1196,7 @@ index c5593e1..f62b98f 100644
          // modes on the Graphics page are shares of it. Not the window: a 4K output in a smaller window is scaled down to it.
          static constexpr int kOutH[] = {1080, 1440, 2160};
          static constexpr const char* kOutZh[] = {"1920x1080 (1080p)", "2560x1440 (1440p)", "3840x2160 (4K)"};
-@@ -976,6 +1035,10 @@ void tab_display(const LiveStatus& live, Page& p, float bottom_h) {
+@@ -976,6 +1033,10 @@ void tab_display(const LiveStatus& live, Page& p, float bottom_h) {
          mark(p);
      }
  
@@ -1261,7 +1207,7 @@ index c5593e1..f62b98f 100644
      card_group("帧率与同步", "Frame Rate & Sync");
      if (!nvn::n2den::active() && card_toggle("vsync", "垂直同步 (VSync)", "VSync",
                      "开启（推荐）：使用 FIFO 呈现模式，消除画面撕裂并防止 AMD 显卡交换链竞态。关闭：使用 Immediate 模式以获得最低延迟。",
-@@ -1036,72 +1099,112 @@ void tab_display(const LiveStatus& live, Page& p, float bottom_h) {
+@@ -1036,72 +1097,109 @@ void tab_display(const LiveStatus& live, Page& p, float bottom_h) {
  }
  
  // ---- Tab 1: Graphics ----------------------------------------------------------------------------------------------------------------
@@ -1376,9 +1322,6 @@ index c5593e1..f62b98f 100644
 +    auto& options = p.nvnhle;
 +    const auto& presets = graphics_presets();
 +    card_group("画质与显示", "Image quality");
-+    graphics_choice(p, "monado_frame_rate", "Frame rate",
-+                    "60 FPS is the standard mode. Experimental 120 FPS targets a higher rate and still needs full playthrough testing.",
-+                    options.frame_rate, {"60", "120"}, {"60 FPS", "120 FPS (experimental)"}, true);
 +    if (!presets.empty()) {
 +        std::vector<std::string> labels{"Custom"};
 +        int index = 0;
@@ -1436,7 +1379,7 @@ index c5593e1..f62b98f 100644
      }
  }
  
-@@ -1114,7 +1217,7 @@ void tab_graphics(const LiveStatus& live, Page& p, float bottom_h) {
+@@ -1114,7 +1212,7 @@ void tab_graphics(const LiveStatus& live, Page& p, float bottom_h) {
  
      pane_begin("tab_graphics", bottom_h);
      if (nvn::n2den::active()) {
@@ -1445,7 +1388,7 @@ index c5593e1..f62b98f 100644
          pane_end(live);
          return;
      }
-@@ -1157,7 +1260,7 @@ void tab_graphics(const LiveStatus& live, Page& p, float bottom_h) {
+@@ -1157,7 +1255,7 @@ void tab_graphics(const LiveStatus& live, Page& p, float bottom_h) {
          }
          // A hint, not a gate: native 4K plus the capture's copies is what runs out of video memory first on small cards.
          if (g3d.res_preset == 0 && render_output_height() >= 2160 && nvn::mirror_device_vram() < (10ull << 30)) {
@@ -1454,7 +1397,7 @@ index c5593e1..f62b98f 100644
              ImGui::TextWrapped("%s", tr("注意：这台显卡的显存不到 10 GB，4K 会与 mirror capture 的拷贝（约 2–3.5 GiB）叠加，"
                                          "附加内容场景最容易撑不住；较低的档位更稳。",
                                          "This card has under 10 GB of video memory: a 4K scene stacks with the mirror capture's copies "
-@@ -1168,7 +1271,7 @@ void tab_graphics(const LiveStatus& live, Page& p, float bottom_h) {
+@@ -1168,7 +1266,7 @@ void tab_graphics(const LiveStatus& live, Page& p, float bottom_h) {
              // DLSS runs through Streamline, which has to be loaded before the Vulkan device: switching to it live works only when the
              // game started with it (or with auto and the DLLs there); otherwise the choice is saved and applies at the next start.
              if (!extras::temporal_dlss_started()) {
@@ -1463,7 +1406,7 @@ index c5593e1..f62b98f 100644
                  ImGui::TextWrapped("%s", extras::temporal_dlss_available()
                                               ? tr("DLSS 需要在启动时加载：已保存，重启游戏后生效。", "DLSS loads at start-up: saved, it applies after a restart.")
                                               : tr("找不到 DLSS 文件：可在启动器的「设置 → 超分」中从 NVIDIA 下载。", "The DLSS files are missing: the launcher downloads them from NVIDIA (Settings, under Upscaler)."));
-@@ -1470,7 +1573,37 @@ void tab_controls(UiHost& host, const LiveStatus& live, Page& p, float bottom_h)
+@@ -1470,7 +1568,37 @@ void tab_controls(UiHost& host, const LiveStatus& live, Page& p, float bottom_h)
  
      pane_begin("tab_controls", bottom_h);
  
@@ -1502,7 +1445,7 @@ index c5593e1..f62b98f 100644
      if (card_toggle("abxy_lbl", "按键按标识映射 (Xbox A = Switch A)", "Buttons by label (A=A)",
                      "开启：Xbox 手柄下键 A 对应 Switch A（确认）、右键 B 对应取消。关闭：按任天堂物理位置，右键对应 A（确认）、下键对应 B（取消）。",
                      "On: Xbox bottom A acts as Switch A. Off: Nintendo positional layout (east button = Switch A).",
-@@ -1729,6 +1862,42 @@ void tab_overlay(UiHost& host, const LiveStatus& live, Page& p, float bottom_h)
+@@ -1729,6 +1857,42 @@ void tab_overlay(UiHost& host, const LiveStatus& live, Page& p, float bottom_h)
      pane_end(live);
  }
  
@@ -1545,7 +1488,7 @@ index c5593e1..f62b98f 100644
  // ---- Tab bar helper -----------------------------------------------------------------------------------------------------------------
  void draw_category_tabs(Page& p) {
      struct TabDef {
-@@ -1741,8 +1910,9 @@ void draw_category_tabs(Page& p) {
+@@ -1741,8 +1905,9 @@ void draw_category_tabs(Page& p) {
          {"音频", "Audio"},
          {"控制", "Controls"},
          {"界面与快捷键", "Overlay"},
@@ -1556,7 +1499,7 @@ index c5593e1..f62b98f 100644
  
      const float total_w = ImGui::GetContentRegionAvail().x;
      const float gap = px(8.0f);
-@@ -1764,20 +1934,20 @@ void draw_category_tabs(Page& p) {
+@@ -1764,20 +1929,20 @@ void draw_category_tabs(Page& p) {
              g_pane.shown.valid = false;
              g_pane.focus_first = true;
          }
@@ -1583,7 +1526,7 @@ index c5593e1..f62b98f 100644
      }
  
      // L1 / R1 gamepad shoulder buttons switch tabs cleanly
-@@ -1804,6 +1974,8 @@ void draw_settings_page(UiHost& host) {
+@@ -1804,6 +1969,8 @@ void draw_settings_page(UiHost& host) {
      last_frame = frame;
      if (!p.loaded) {
          p.edit = host.settings();
@@ -1592,7 +1535,7 @@ index c5593e1..f62b98f 100644
          p.edit.fps = host.settings().fps;
          g_zh = (p.edit.fps.menu_lang != "en");
          refresh_out_text(p);
-@@ -1821,6 +1993,7 @@ void draw_settings_page(UiHost& host) {
+@@ -1821,6 +1988,7 @@ void draw_settings_page(UiHost& host) {
          case 1: tab_graphics(live, p, bottom_h); break;
          case 2: tab_audio(live, p, bottom_h); break;
          case 3: tab_controls(host, live, p, bottom_h); break;
@@ -1600,7 +1543,7 @@ index c5593e1..f62b98f 100644
          default: tab_overlay(host, live, p, bottom_h); break;
      }
  
-@@ -1830,8 +2003,8 @@ void draw_settings_page(UiHost& host) {
+@@ -1830,8 +1998,8 @@ void draw_settings_page(UiHost& host) {
  
      const bool was_dirty = p.dirty;
      if (was_dirty) {
@@ -1611,7 +1554,7 @@ index c5593e1..f62b98f 100644
      }
      if (ImGui::Button(tr("应用并保存", "Apply & Save"), ImVec2(px(138.0f), px(34.0f))) ||
          (!host.capturing() && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup) && ImGui::IsKeyPressed(ImGuiKey_GamepadR2, false)))
-@@ -1862,16 +2035,16 @@ void draw_settings_page(UiHost& host) {
+@@ -1862,16 +2030,16 @@ void draw_settings_page(UiHost& host) {
      ImGui::SameLine(0.0f, px(16.0f));
      if (host.capturing()) {
          ImGui::AlignTextToFramePadding();
@@ -1631,7 +1574,7 @@ index c5593e1..f62b98f 100644
      }
  }
  
-@@ -1908,7 +2081,7 @@ void draw_settings_menu(UiHost& host, gfx::Overlay& ov) {
+@@ -1908,7 +2076,7 @@ void draw_settings_menu(UiHost& host, gfx::Overlay& ov) {
  
      const ImVec2 disp = ImGui::GetIO().DisplaySize;
      if (extras::hdr_pattern().kind == extras::HdrPattern::None)   // a test pattern is shown undimmed
@@ -1640,7 +1583,7 @@ index c5593e1..f62b98f 100644
  
      const float em = ImGui::GetFontSize();
      const float w = std::min(disp.x - 2.5f * em, std::max(54.0f * em, disp.x * 0.74f));
-@@ -1919,11 +2092,19 @@ void draw_settings_menu(UiHost& host, gfx::Overlay& ov) {
+@@ -1919,11 +2087,19 @@ void draw_settings_menu(UiHost& host, gfx::Overlay& ov) {
  
      constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse |
                                          ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove;
@@ -1662,7 +1605,7 @@ index c5593e1..f62b98f 100644
          ImGui::PopStyleColor();
  
          const float close_w = px(92.0f);
-@@ -1981,10 +2162,12 @@ void draw_settings_menu(UiHost& host, gfx::Overlay& ov) {
+@@ -1981,10 +2157,12 @@ void draw_settings_menu(UiHost& host, gfx::Overlay& ov) {
              ImGui::NavMoveRequestCancel();
          }
  

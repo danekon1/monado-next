@@ -1,8 +1,10 @@
 # Native frame-rate development
 
-Target build `BB7B2F62784F5FAA1282AA5F5C61EF168763DCD7` is the Switch 2 Edition. **Graphics → Frame rate** defaults to **60 FPS** and offers **120 FPS (experimental)**. The launcher and F1 write `[nvnhle] frame_rate` to `nxrt.ini`. The next launch applies the choice. Existing installations without the timing hook use 60 FPS until rebuilt with this release.
+Target build `BB7B2F62784F5FAA1282AA5F5C61EF168763DCD7` is the Switch 2 Edition. v0.1.3 uses the standard 60 FPS target and removes the frame-rate selector. Configuration files from earlier versions can still contain the experimental `[nvnhle] frame_rate = 120` value. They use standard pacing with the updated runtime.
 
-The experimental mode uses the game's native frame limiter and NVN-HLE display pacing. Both host clocks keep measuring wall time. A 120 FPS target can still present fewer frames when a scene or machine is slower. The probe results and acceptance checks below describe which timing behaviors remain open.
+## New Game loading regression
+
+The original experiment hit the same guest access violation during New Game loading with both stock and forced internal resolution. Testing the game wait hook and the faster display independently passed that transition at 60 FPS or below. A follow-up test changed Xenoblade's display-period virtual at `main+0x98ba00`, giving the limiter a 120 FPS target and using recent present timings for other callers. The title screen reached about 100 FPS, and loading still faulted in the same guest routine. The 120 FPS mode remains under investigation.
 
 ## Baseline Windows probe
 
@@ -10,7 +12,7 @@ On the separate clean QA install, I requested 120 through both of the existing h
 
 The Switch 1 Monado port's 2.0.0 timing work is a reference for separating simulation time from presentation. The user's NUP contains the exact Switch 1 build expected by that port alongside the different Switch 2 program. A binary comparison found no unique matching eight-instruction windows in the sampled limiter, scene clock, cloud update, cutscene camera and track routines after masking basic PC-relative addresses. The Switch 1 limiter's exact 0.997 float literal was also absent at aligned offsets in the Switch 2 module. Trace and map the Switch 2 timing paths before porting changes. [Monado-Reborn timing source](https://github.com/Ivanprestef2/Monado-Reborn/blob/a5265d4adc4afc4d93899eb457a11d2710a018fc/runtime/hle/framepace.c)
 
-Fortune's Weave documents a game-specific hook that updates both its gameplay target and its display-rate input, preserving the simulation step. Its documented 120 FPS mode leaves menus at 60 FPS. The Monado Next acceptance route includes menu animations as well as gameplay. [Fortune's Weave runtime configuration](https://github.com/Goldoire/fefw-recomp/blob/master/runtime/docs/CONFIG.md)
+Fortune's Weave changes its in-game gameplay target and display rate together, measures elapsed time when frames miss the target, and leaves menus at 60 FPS. The Xenoblade test above used its own display-period virtual to apply the same separation between presentation and game timing. [Fortune's Weave timing source](https://github.com/Dittobyte/fefw-recomp/blob/master/runtime/games/fefw/fefw_play.cpp)
 
 Baseline probe files are under `D:\Monado Next Work\monado-clean-setup`. The host log is `work/logs/monado-next-20261127-112316-669.log`. The Vulkan log recorded the 600-present sample at 22.106 s.
 
