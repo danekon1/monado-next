@@ -1,6 +1,8 @@
 # Native frame-rate development
 
-Target build `BB7B2F62784F5FAA1282AA5F5C61EF168763DCD7` is the Switch 2 Edition. The current launcher exposes renderer timing and preserves the game's original pacing.
+Target build `BB7B2F62784F5FAA1282AA5F5C61EF168763DCD7` is the Switch 2 Edition. **Graphics → Frame rate** defaults to **60 FPS** and offers **120 FPS (experimental)**. The launcher and F1 write `[nvnhle] frame_rate` to `nxrt.ini`. The next launch applies the choice. Existing installations without the timing hook use 60 FPS until rebuilt with this release.
+
+The experimental mode uses the game's native frame limiter and NVN-HLE display pacing. Both host clocks keep measuring wall time. A 120 FPS target can still present fewer frames when a scene or machine is slower. The probe results and acceptance checks below describe which timing behaviors remain open.
 
 ## Baseline Windows probe
 

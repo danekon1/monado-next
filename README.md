@@ -1,20 +1,30 @@
+<img src="docs/monado-next-logo.png" width="144" alt="Monado Next logo">
+
 # Monado Next
 
-**Developed by Danekon**
+An unofficial Windows PC recompilation of *Xenoblade Chronicles: Definitive Edition – Nintendo Switch 2 Edition* 2.0.0, developed by **Danekon**. The launcher builds the game on your PC from your own decrypted NUP and runs it with Vulkan.
 
-Monado Next targets *Xenoblade Chronicles: Definitive Edition – Nintendo Switch 2 Edition* 2.0.0 on Windows x64. It uses ahead-of-time ARM64 recompilation and a Vulkan runtime. Players supply their own legally obtained game data in a decrypted NUP container and build game-derived files locally.
+## Download and play
 
-The first local build reached the game's title screen and advanced through New Game to the opening bonus notice. See the development log for the exact build and what was verified.
+1. Get the Windows x64 ZIP from [Releases](https://github.com/danekon1/monado-next/releases) and extract it.
+2. Install [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows). The launcher also requires .NET Framework 4.8 and a Vulkan-capable graphics driver.
+3. Open **Monado Next.exe** and go to **Play → Installation**. Select your Switch 2 Edition 2.0.0 NUP and an empty folder on a drive with at least 42 GiB free.
+4. Select **Validate**, then **Build game**. Setup downloads the pinned toolchain and compiles the game locally. RTX users can opt into the NVIDIA DLSS component.
+5. Select **Play**. Press **F1** for in-game settings.
 
-## Monado Next launcher
+## Features and current limits
 
-Windows x64 with .NET Framework 4.8 and PowerShell 7. Open **Monado Next.exe** and choose the installation folder under **Play → Installation**. For a new build, select your NUP and an empty folder on a drive with at least 42 GiB free. Choose **Validate** to check the build, then **Build game**. The setup fetches the pinned recompiler and runtime and builds the game on your PC. RTX users can choose the optional NVIDIA DLSS component.
+**Graphics** and **F1 → Graphics** share Low, Medium, High and Ultra presets. Under **Frame rate**, choose **60 FPS** or **120 FPS (experimental)**. 60 FPS is the default. The experimental mode targets up to 120 FPS, and menu, combat and cutscene timing still need playthrough testing. Graphics changes apply at restart. Existing builds made with an older Monado Next release need **Build game** with this release to add the timing hook.
 
-**Graphics** offers Low, Medium, High and Ultra presets for output target and window resizing. **F1 → Graphics** uses the same presets and saves to the same settings. Output target and upscaling changes apply after a restart. **F1 → Controls** shows Confirm and Back for your current input when Button prompts is set to Automatic. Game artwork uses Switch icons. **Diagnostics** reads frame times from the Vulkan renderer. The default game pacing targets 60 FPS. [Frame-rate development](docs/FRAME-RATE.md)
+Advanced graphics includes the game's internal resolution policy, anisotropic filtering and motion blur. The target resolution requests the game's output size.
 
-**Mods & cheats** can load loose base-game RomFS replacements from a named profile. Use **Play vanilla** to temporarily bypass all profile content. Cheat files can be imported and version-checked while runtime activation is pending. **Saves** can back up the current save tree and restore a snapshot while keeping the previous save.
+**Controls** offers Nintendo Switch, Xbox, PlayStation and keyboard prompts in the game's shared artwork. Automatic updates the F1 guide as you switch devices and uses the last device for in-game artwork on the next launch. The replacement files are generated from your own copy.
 
-Run `./tools/Build-Launcher.ps1` to compile the launcher. Run `./tools/Package-Launcher.ps1` to make a local Windows ZIP.
+**F1 → Cheats** includes High jump on builds made with this launcher. It starts off and can be toggled during play. **Mods & cheats** imports loose base-game RomFS replacements and build-matched Atmosphère codes into a profile. Start with that profile to toggle supported runtime codes in F1. Use **Play vanilla** to bypass profile content. **Saves** can back up the save tree and restore a snapshot while keeping the previous save.
+
+**Diagnostics** reads frame times from the Vulkan renderer. [Frame-rate development](docs/FRAME-RATE.md)
+
+v0.1.0 is an early preview. The local build reached the opening battle. Full progression, save and reload, wider hardware coverage, and 120 FPS timing still need playthrough testing. The package includes a RecompLauncher manifest. A separate Monado Next entry in the RecompLauncher client still needs verification.
 
 ## Development
 
@@ -22,8 +32,9 @@ Run `./tools/Build-Launcher.ps1` to compile the launcher. Run `./tools/Package-L
 - [Foundation review](docs/FOUNDATIONS.md) documents the source, target build and dependency licences.
 - [Roadmap](ROADMAP.md) defines the acceptance checks for each milestone.
 - [Changelog](CHANGELOG.md) tracks Monado Next changes.
+- [Release workflow](docs/RELEASING.md) documents version bumps, runtime source and draft uploads.
 
-The private development baseline is Duck912's `xcde-ns2-recomp` v0.1.0. Its portable bundle includes a Python interpreter with the Zstandard decoder. With the verified bundle unpacked into `.local/xcde-baseline`, run a read-only preflight from the root of this repository.
+The project builds on [Duck912's xcde-ns2-recomp](https://github.com/Duck912/xcde-ns2-recomp) and the n2den NVN-HLE runtime. The pinned v0.1.0 baseline bundle provides Python and Zstandard. Run a read-only preflight from the root of this repository after staging the bundle under `.local/xcde-baseline`.
 
 ```powershell
 $bundle = (Resolve-Path -LiteralPath '.local/xcde-baseline').Path
@@ -33,4 +44,4 @@ $dump = 'D:\Path to your dump\XCDE.nup'
 
 The preflight checks the table of contents and selected payload hashes, the retail build ID, the original game RomFS structure, and upgrade version. The validated package order is required by the upstream NUP setup path. Full RomFS validation is outside the preflight.
 
-Keep any extracted game data, saves, generated code, translated shaders and locally linked game binaries outside version control. Public release and distribution require Danekon's explicit approval.
+Monado Next is distributed under [GPL-3.0-or-later](LICENSE). Extracted game data, saves, generated game code, translated shaders and locally linked game binaries stay on the player's PC. Monado Next is an independent fan project.

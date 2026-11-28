@@ -137,7 +137,7 @@ def import_cheats(run, profile, source, name):
         (staged / "cheats").mkdir(parents=True)
         shutil.copyfile(source, staged / "cheats" / source.name)
         staged.rename(target)
-    return f"Imported {target.name}. Select the cheats to enable them."
+    return f"Imported {target.name}. Start with this profile and open F1 → Cheats."
 
 
 def import_mod(run, profile, source, name):

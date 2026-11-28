@@ -52,11 +52,62 @@ else {
 
 $env:XC2_PYTHON = $python
 $env:PYTHONUTF8 = '1'
+$sites = Join-Path (Split-Path -Parent $PSScriptRoot) 'config/sites-main.txt'
+Copy-Item -LiteralPath $sites -Destination "$bundle/xcde/sites/sites-main.txt" -Force
+$liftedMain = Join-Path $destination 'build/lift/main'
+$marker = Join-Path $destination 'monado-data/sites-exe.sha256'
+$installedExe = Join-Path $destination 'xcde.exe'
+$sitesHash = (Get-FileHash -LiteralPath $sites -Algorithm SHA256).Hash
+$requiredSites = @(Get-Content -LiteralPath $sites | ForEach-Object {
+    if ($_ -match '^inline ([0-9a-f]+)$') { $Matches[1] }
+})
+$previousBuild = $null
+function Test-MainSites {
+    if (!(Test-Path -LiteralPath $liftedMain -PathType Container)) { return $false }
+    $shards = @(Get-ChildItem -LiteralPath $liftedMain -Filter 'c_*.cpp' -File | ForEach-Object FullName)
+    if ($shards.Count -eq 0 -or $requiredSites.Count -eq 0) { return $false }
+    $pattern = 'nx_site_inline\(c, 0x(' + ($requiredSites -join '|') + ')ULL\)'
+    $found = @(Select-String -LiteralPath $shards -Pattern $pattern -AllMatches |
+        ForEach-Object { $_.Matches | ForEach-Object { $_.Groups[1].Value.ToLowerInvariant() } })
+    return @($requiredSites | Where-Object { $_ -notin $found }).Count -eq 0
+}
+function Move-GeneratedMain([string]$relativePath, [string]$backupName) {
+    $path = Join-Path $destination $relativePath
+    if (!(Test-Path -LiteralPath $path -PathType Container)) { return }
+    $installRoot = (Resolve-Path -LiteralPath $destination).ProviderPath.TrimEnd('\')
+    $resolved = (Resolve-Path -LiteralPath $path).ProviderPath
+    if (!$resolved.Equals((Join-Path $installRoot $relativePath), [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Unexpected generated path: $resolved"
+    }
+    for ($folder = Get-Item -LiteralPath $resolved; $folder.FullName -ne $installRoot; $folder = $folder.Parent) {
+        if ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Generated path is a link: $folder" }
+    }
+    Move-Item -LiteralPath $resolved -Destination (Join-Path $previousBuild $backupName)
+}
+if (Test-Path -LiteralPath $installedExe -PathType Leaf) {
+    $siteBuildReady = (Test-Path -LiteralPath $marker -PathType Leaf) -and
+        ((Get-Content -LiteralPath $marker -Raw).Trim() -eq "$sitesHash $((Get-FileHash -LiteralPath $installedExe -Algorithm SHA256).Hash)")
+}
+if ((Test-Path -LiteralPath $installedExe -PathType Leaf) -and !$siteBuildReady) {
+    $previousBuild = Join-Path $destination ('build/previous-main-' + [Guid]::NewGuid().ToString('N'))
+    $null = New-Item -ItemType Directory -Path $previousBuild -Force
+    Copy-Item -LiteralPath $installedExe -Destination "$previousBuild/xcde.exe"
+    if (!(Test-MainSites)) { Move-GeneratedMain 'build\lift\main' 'lift-main' }
+    Move-GeneratedMain 'build\obj-zig\main' 'object-main'
+    $linkStamp = Join-Path $destination 'build/link-stamp.json'
+    if (Test-Path -LiteralPath $linkStamp -PathType Leaf) {
+        Move-Item -LiteralPath $linkStamp -Destination "$previousBuild/link-stamp.json"
+    }
+}
 $options = @('--repo', $bundle, '--install', $destination, '--nup', $dump, '--jobs', $Jobs)
 if ($NoStreamline) { $options += '--no-streamline' }
 & $python "$bundle/engine/xcde_setup.py" @options
 $code = $LASTEXITCODE
-if ($code -ne 0) { exit $code }
+if ($code -ne 0 -or !(Test-MainSites)) {
+    if ($previousBuild) { Copy-Item -LiteralPath "$previousBuild/xcde.exe" -Destination $installedExe -Force }
+    if ($code -ne 0) { exit $code }
+    throw 'The build finished without the required native timing and cheat hooks.'
+}
 
 # A local package can pair the pinned upstream executable with Monado Next's interface runtime.
 $runtime = Join-Path $PSScriptRoot '../runtime/xc2_rt.dll'
@@ -75,4 +126,6 @@ if (Test-Path -LiteralPath $runtime -PathType Leaf) {
         if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending }
     }
 }
+$null = New-Item -ItemType Directory -Path (Split-Path -Parent $marker) -Force
+"$sitesHash $((Get-FileHash -LiteralPath $installedExe -Algorithm SHA256).Hash)" | Set-Content -LiteralPath $marker -Encoding ascii
 exit 0

@@ -20,12 +20,12 @@ using Forms = System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("Monado Next")]
 [assembly: System.Reflection.AssemblyProduct("Monado Next")]
-[assembly: System.Reflection.AssemblyVersion("0.1.0.0")]
 
 namespace MonadoNext
 {
     internal static class Program
     {
+        internal static readonly string ReleaseVersion = typeof(Program).Assembly.GetName().Version.ToString(3);
         [STAThread]
         public static int Main(string[] args)
         {
@@ -219,7 +219,7 @@ namespace MonadoNext
                 DockPanel.SetDock(nav[i], Dock.Top);
                 rail.Children.Add(nav[i]);
             }
-            var version = Caption("Windows x64  ·  0.1.0", 12, Muted);
+            var version = Caption("Windows x64  ·  " + Program.ReleaseVersion, 12, Muted);
             version.Margin = new Thickness(22, 0, 14, 20);
             DockPanel.SetDock(version, Dock.Bottom); rail.Children.Add(version);
             shell.Children.Add(new Border { Background = RailColor, BorderBrush = Line,
@@ -542,6 +542,9 @@ namespace MonadoNext
             Func<Tuple<DateTime, DateTime>> readVersion = () => Tuple.Create(
                 File.GetLastWriteTimeUtc(runtime.RunPath("nxrt.ini")), File.GetLastWriteTimeUtc(runtime.RunPath("controls.ini")));
             var version = readVersion();
+            var frameRate = GraphicsRow(panel, "Frame rate", ini.Get("nvnhle", "frame_rate", "60"),
+                Choice("60", "60 FPS", "Use the standard frame rate."),
+                Choice("120", "120 FPS (experimental)", "Target up to 120 FPS. The actual rate depends on your PC and scene. Menu, combat and cutscene timing still need playthrough testing."));
             var resolution = GraphicsRow(panel, "Target resolution", ini.Get("am", "resolution", ""),
                 Choice("", "Game default", "Use the game's default resolution. Individual scenes can choose a lower size."),
                 Choice("1280x720", "720p  ·  1280 × 720", "Requests the smallest output size for lighter rendering."),
@@ -567,6 +570,20 @@ namespace MonadoNext
                 Header = "Advanced graphics", Foreground = TextColor, FontWeight = FontWeights.SemiBold,
                 Margin = new Thickness(0, 14, 0, 3), Content = details
             });
+            var sceneResolution = GraphicsRow(details, "Internal resolution", ini.Get("nvnhle", "scene_resolution", "dynamic"),
+                Choice("dynamic", "Game default", "Allow the game to lower its 3D resolution under load."),
+                Choice("high", "Higher dynamic resolution", "Raise the game's requested dynamic resolution minimum. Individual render passes can still use other sizes."),
+                Choice("full", "Full resolution request", "Turn off dynamic resolution in the game's graphics configuration. Individual render passes can still use other sizes."));
+            var motionBlur = GraphicsRow(details, "Motion blur", ini.Get("nvnhle", "motion_blur", "game"),
+                Choice("game", "Game default", "Keep the game's usual motion blur."),
+                Choice("off", "Off", "Disable the game's camera and object motion blur."));
+            var anisotropy = GraphicsRow(details, "Anisotropic filtering", ini.Get("nvnhle", "anisotropy", "X16"),
+                Choice("Default", "Game default", "Keep the game's own texture filtering."),
+                Choice("Automatic", "Automatic", "Let the renderer choose the texture filtering boost."),
+                Choice("X2", "2×", "Gentle filtering boost for textures seen at an angle."),
+                Choice("X4", "4×", "A moderate boost for angled textures."),
+                Choice("X8", "8×", "A stronger boost for angled textures."),
+                Choice("X16", "16×", "The highest boost, capped by the graphics card. This is the port's default."));
             var sync = GraphicsRow(details, "Screen refresh", ini.Get("nvnhle", "vsync", "mailbox"),
                 Choice("mailbox", "Display the newest frame (default)", "Waits for the display to refresh and uses the newest completed frame. Vulkan calls this Mailbox."),
                 Choice("fifo", "Standard VSync", "Waits for the display to refresh and shows frames in order to avoid tearing. Vulkan calls this FIFO."),
@@ -618,7 +635,7 @@ namespace MonadoNext
             upscaler.SelectionChanged += (sender, e) => refreshModel();
             refreshModel();
             bool edited = false;
-            foreach (var box in new[] { resolution, window, upscaler, sync, scale, model })
+            foreach (var box in new[] { frameRate, resolution, window, upscaler, sceneResolution, motionBlur, anisotropy, sync, scale, model })
                 box.SelectionChanged += (sender, e) => edited = true;
             refreshSharedSettings = () => { if (!edited && !version.Equals(readVersion())) ShowPage(1); };
             panel.Children.Add(Buttons(Action("Save graphics settings", () => {
@@ -632,6 +649,10 @@ namespace MonadoNext
                     throw new InvalidOperationException("Install the optional NVIDIA DLSS component under Installation first.");
                 var config = new Ini(runtime.RunPath("nxrt.ini"));
                 config.Set("am", "resolution", resolution.SelectedIndex == 0 ? null : (string)resolution.SelectedValue);
+                config.Set("nvnhle", "frame_rate", (string)frameRate.SelectedValue);
+                config.Set("nvnhle", "scene_resolution", (string)sceneResolution.SelectedValue);
+                config.Set("nvnhle", "motion_blur", (string)motionBlur.SelectedValue);
+                config.Set("nvnhle", "anisotropy", (string)anisotropy.SelectedValue);
                 config.Set("nvnhle", "vsync", (string)sync.SelectedValue);
                 config.Set("nvnhle", "window_filter", (string)scale.SelectedValue);
                 config.Set("nvnhle", "upscaler", (string)upscaler.SelectedValue);
@@ -704,11 +725,11 @@ namespace MonadoNext
             var config = new Ini(runtime.RunPath("controls.ini"));
             var pad = Card("Controller & mouse");
             var style = GraphicsRow(pad, "Button prompts", config.Get("prompts", "style", "auto"),
-                Choice("auto", "Automatic (recommended)", "Follow the last keyboard or controller input in the F1 controls guide."),
-                Choice("switch", "Nintendo Switch", "Always show Nintendo button names in the guide."),
-                Choice("xbox", "Xbox", "Always show Xbox button names in the guide."),
-                Choice("playstation", "PlayStation", "Always show PlayStation button names in the guide."),
-                Choice("keyboard", "Keyboard and mouse", "Always show keyboard bindings in the guide."));
+                Choice("auto", "Automatic (recommended)", "The F1 guide follows your active device. In-game icons use the last device you played with when the game starts."),
+                Choice("switch", "Nintendo Switch", "Use the original Nintendo Switch button icons."),
+                Choice("xbox", "Xbox", "Show Xbox icons in supported menus and HUD prompts when the game starts."),
+                Choice("playstation", "PlayStation", "Show PlayStation icons in supported menus and HUD prompts when the game starts."),
+                Choice("keyboard", "Keyboard and mouse", "Show mapped keyboard and mouse inputs in supported menus and HUD prompts when the game starts."));
             var left = Row(pad, "Left stick dead zone", Field(config.Get("pad", "deadzone", "0.1")));
             var right = Row(pad, "Right stick dead zone", Field(config.Get("pad", "right_deadzone", "0.1")));
             var sens = Row(pad, "Controller aim sensitivity", Field(config.Get("pad", "look_sens", "1")));
@@ -792,7 +813,7 @@ namespace MonadoNext
             })));
             if (runtime.Options.Profile == "Vanilla") return;
 
-            var imports = Card("Import", "Supports loose base-game RomFS replacements. Cheat files can be organised by build, with activation awaiting runtime support.");
+            var imports = Card("Import", "Import loose base-game RomFS replacements or build-matched cheats. Enable compatible cheats in F1 after starting with this profile.");
             var packageName = Row(imports, "Package name", Field(""));
             imports.Children.Add(Buttons(AsyncAction("Import RomFS folder", async () => {
                 EnsureStopped();
@@ -835,7 +856,6 @@ namespace MonadoNext
             checks.Children.Add(Buttons(Action("Save enabled packages", () => {
                 EnsureStopped();
                 LocalFiles.Write(disabledFile, string.Join("\n", toggles.Where(p => p.Value.IsChecked != true).Select(p => p.Key)));
-                LocalFiles.Write(enabledCheats, string.Join("\n", cheatToggles.Where(p => p.Value.IsChecked == true).Select(p => p.Key)));
                 Report("Profile saved for the next launch.");
             }, true), AsyncAction("Remove package", async () => {
                 EnsureStopped();
@@ -892,7 +912,7 @@ namespace MonadoNext
                 "error|warn|last 600 presents|Vulkan|DLSS", RegexOptions.IgnoreCase)).TakeLastCompatible(80));
             foreach (var personal in new[] { runtime.Options.Install, runtime.Options.Dump, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) })
                 if (!string.IsNullOrWhiteSpace(personal)) relevant = Regex.Replace(relevant, Regex.Escape(personal), "<local path>", RegexOptions.IgnoreCase);
-            LocalFiles.Write(dialog.FileName, "Monado Next 0.1.0\r\n" + runtime.Metrics() + "\r\n" + relevant);
+            LocalFiles.Write(dialog.FileName, "Monado Next " + Program.ReleaseVersion + "\r\n" + runtime.Metrics() + "\r\n" + relevant);
             Report("Diagnostic report saved locally.");
         }
 

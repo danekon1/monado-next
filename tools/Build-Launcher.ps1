@@ -4,6 +4,10 @@ param([string]$Output = (Join-Path $PSScriptRoot '../dist/Monado Next.exe'))
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+$version = (Get-Content -LiteralPath "$root/VERSION" -Raw).Trim()
+if ($version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+    throw 'VERSION must contain a major.minor.patch version.'
+}
 $framework = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319'
 $target = [IO.Path]::GetFullPath($Output)
 $directory = Split-Path -Parent $target
@@ -52,10 +56,20 @@ $presets = Join-Path $root 'config/graphics-presets.tsv'
 $arguments = @('/nologo', '/platform:x64', '/target:winexe', '/optimize+', "/win32icon:$icon", "/out:$target",
     "/resource:$presets,MonadoNext.GraphicsPresets") + $references + $sources
 $response = Join-Path $directory ('csc-' + [Guid]::NewGuid().ToString('N') + '.rsp')
+$assemblyInfo = [IO.Path]::ChangeExtension($response, '.cs')
 try {
+    @(
+        "[assembly: System.Reflection.AssemblyVersion(`"$version.0`")]"
+        "[assembly: System.Reflection.AssemblyFileVersion(`"$version.0`")]"
+    ) | Set-Content -LiteralPath $assemblyInfo -Encoding utf8BOM
+    $arguments += $assemblyInfo
     $arguments | ForEach-Object { '"' + $_ + '"' } | Set-Content -LiteralPath $response -Encoding utf8BOM
     & "$framework/csc.exe" "@$response"
 }
-finally { Remove-Item -LiteralPath $response }
+finally {
+    foreach ($temporary in $response, $assemblyInfo) {
+        if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary }
+    }
+}
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $target

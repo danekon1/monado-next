@@ -39,7 +39,32 @@ foreach ($line in [System.IO.File]::ReadLines($setupEnvironment)) {
 }
 $start.Environment['NXRT_FS_SAVE_DIR'] = Join-Path $runDirectory 'save'
 $start.Environment['NXRT_INI'] = Join-Path $runDirectory 'nxrt.ini'
-$start.Environment['MONADO_NEXT_GRAPHICS_PRESETS'] = Join-Path (Split-Path -Parent $PSScriptRoot) 'config/graphics-presets.tsv'
+$root = Split-Path -Parent $PSScriptRoot
+$start.Environment['MONADO_NEXT_GRAPHICS_PRESETS'] = Join-Path $root 'config/graphics-presets.tsv'
+$start.Environment['NXRT_MONADO_BASE_OVERRIDES'] = ''
+$start.Environment['NXRT_MONADO_UPGRADE_OVERRIDES'] = ''
+$start.Environment['NXRT_MONADO_BUILT_IN_SITES'] = '0'
+$sitesMarker = Join-Path $runDirectory 'monado-data/sites-exe.sha256'
+$sites = Join-Path $root 'config/sites-main.txt'
+if ((Test-Path -LiteralPath $sitesMarker -PathType Leaf) -and
+    (Test-Path -LiteralPath $sites -PathType Leaf) -and
+    ((Get-Content -LiteralPath $sitesMarker -Raw).Trim() -eq "$((Get-FileHash -LiteralPath $sites -Algorithm SHA256).Hash) $((Get-FileHash -LiteralPath $game -Algorithm SHA256).Hash)")) {
+    $start.Environment['NXRT_MONADO_BUILT_IN_SITES'] = '1'
+}
+$start.Environment['NXRT_MONADO_PROMPT_DEVICE'] = Join-Path $runDirectory 'monado-data/prompt-device.txt'
+$null = New-Item -ItemType Directory -Path (Split-Path -Parent $start.Environment['NXRT_MONADO_PROMPT_DEVICE']) -Force
+$python = Join-Path $root '.local/xcde-baseline/tools/python/python.exe'
+if (Test-Path -LiteralPath $python -PathType Leaf) {
+    foreach ($volume in 'base','upgrade') {
+        $overrides = & $python -X utf8 -B (Join-Path $PSScriptRoot 'prompt_atlases.py') $runDirectory --volume $volume 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "Using original $volume game files for prompts and graphics. $overrides"
+        }
+        elseif ($overrides -and (Test-Path -LiteralPath $overrides -PathType Container)) {
+            $start.Environment['NXRT_MONADO_' + $volume.ToUpperInvariant() + '_OVERRIDES'] = $overrides
+        }
+    }
+}
 $start.Environment['NXRT_NVN_SHADER_CACHE'] = Join-Path $runDirectory 'shader_cache/spirv'
 if ($Vanilla) {
     $start.Environment['NXRT_FS_MODS'] = Join-Path $runDirectory ('monado-data/vanilla/' + [Guid]::NewGuid().ToString('N'))
@@ -61,3 +86,4 @@ if ($WaitForExit) {
     $process.WaitForExit()
     exit $process.ExitCode
 }
+$global:LASTEXITCODE = 0

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased · 2026-11-27
+## v0.1.0
 
 - Established the local Monado Next development repository and pinned the initial Windows baseline.
 - Added read-only NUP compatibility checks for the retail 2.0.0 Switch 2 program, original RomFS and upgrade pack.
@@ -11,3 +11,9 @@
 - Reworked Graphics around plain-language choices with help that follows the selected option. Moved refresh, resizing and DLSS models into Advanced graphics.
 - Added a local Windows ZIP build and a RecompLauncher manifest.
 - Restyled the launcher and F1 settings in charcoal, red and blue. Added shared Low, Medium, High and Ultra presets and a live keyboard and controller guide in F1.
+- Added in-game controller and keyboard artwork overrides for the base game and Switch 2 upgrade.
+- Added shared internal resolution, anisotropic filtering and motion blur controls.
+- Added F1 toggles for supported, build-matched runtime cheats imported into a launcher profile.
+- Added a built-in High jump option using a build-checked native game hook.
+- Added shared graphics and prompt settings to the RecompLauncher manifest.
+- Added 60 FPS and opt-in 120 FPS (experimental) to the launcher, F1 and RecompLauncher settings.

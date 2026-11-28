@@ -64,7 +64,26 @@ For an RTX setup with DLSS Super Resolution, run the same setup command without 
 
 - The launcher and F1 share `config/graphics-presets.tsv`, `[am] resolution` and `[nvnhle]` in `nxrt.ini`, and `[display] window_mode` and `[prompts] style` in `controls.ini`. Presets set the output target and window filter. They retain the selected upscaler and DLSS model.
 - In QA, the game showed Low after the launcher saved it. Saving Medium in F1 then wrote the 1080p target and matching filter back to the shared file. The NVN-HLE page omits legacy renderer controls and counters that the active renderer does not report.
-- The F1 guide followed keyboard, PlayStation and Xbox in the live virtual-controller test. The game received the remapped PlayStation shoulder press as Confirm. A standalone SDL probe opened the connected Bluetooth DualSense as PS5. Physical button presses in the game remain to be tested. The retail Switch artwork uses its original glyphs. The upstream prompt-replacement hooks target other renderers and have no XC:DE registration.
+- The F1 guide followed keyboard, PlayStation and Xbox in the live virtual-controller test. The game received a remapped virtual PlayStation shoulder press as Confirm. A standalone SDL probe opened a Bluetooth DualSense as PS5. The native Options menu displayed Circle after loading the PlayStation art generated for the Switch 2 upgrade. Shared in-game artwork refreshes at launch. Physical controller and wider prompt coverage remain open.
 - Rebuild from pinned upstream `27403b72675140b34f3cfb677200f8852ee01529` with [the interface runtime patch](patches/interface-runtime.patch). Configure `xc2/release` and build `xc2_rt` with the release `NXRT_N2DEN_DIST`, nxrecomp's `recomp/include` as `NXRT_RECOMP_INCLUDE`, and static libvpx and libvorbis roots from vcpkg. The local NVN-HLE build uses `NXRT_ASTC2BC7=OFF` for the unused legacy texture path. The DLL has the same 17 named exports as the release runtime.
 - `tools/Package-Launcher.ps1 -RuntimeDll <path>` builds the local ZIP with the matching runtime. The local setup keeps a copy of the original release DLL as `xc2_rt.upstream-v0.1.0.dll`.
 - The normal shortcut opened the refreshed launcher, and the updated `xcde-200` installation reached its title screen with DLSS active and showed the refreshed F1 menu. The installed button guide was switched from fixed PlayStation prompts to Automatic, with the prior controls file kept as `controls.before-interface.ini`.
+
+## Local release candidate
+
+- Graphics in the launcher, F1 and the RecompLauncher manifest offers 60 FPS and 120 FPS (experimental). The default is 60 FPS. The timing setting takes effect at launch and the 120 FPS option uses the game's checked frame-limiter hook. Older executables use 60 FPS until rebuilt with this release.
+- On the RTX 5080, the normal mode averaged about 60 FPS in a warm 600-present window. The experimental mode activated the native hook and averaged about 92–108 FPS across warm 600-present windows. Full playthrough timing remains open.
+- The NVN-HLE runtime applies the anisotropic filtering setting and reads the game graphics overrides for internal resolution and motion blur. Exact render sizes and visual effects still need comparisons during play.
+- The F1 Cheats tab supports compatible build-matched Atmosphère files imported into a launcher profile. In a live test, the game executed an imported test entry and stopped it from F1. The ZIP includes the built-in High jump toggle, disabled by default. Its hook passed a reversible runtime test and registered during a live boot. No community cheat pack is bundled.
+- A clean managed build from the exact NUP and a managed launch passed. The manifest passes the RecompLauncher schema. The installed client's folder scanner matched the existing Monado entry, so a separate Monado Next entry remains to be checked in the client.
+
+## Before a public release
+
+- [ ] Play through the main story and Future Connected. Confirm save, quit, reload and backup restore using test saves.
+- [ ] Compare 60 and experimental 120 FPS in menus, combat, traversal, cutscenes and A/V sync. Check behavior when the machine cannot reach the target.
+- [ ] Check native button icons with physical Xbox and PlayStation controllers and keyboard during combat and menus. Test a reversible High jump toggle during traversal.
+- [ ] Compare visual effects for internal resolution and motion blur in representative areas. Check at least one non-NVIDIA setup.
+- [ ] Test a distinct Monado Next install, settings and launch through the RecompLauncher client. Keep the old Monado entry separate.
+- [ ] Review the release archive, corresponding source and third-party notices before publishing.
+
+Suggested additions are a small diagnostic export with the active renderer and frame rate, and a launcher recovery preset that restores conservative graphics settings for the next boot.

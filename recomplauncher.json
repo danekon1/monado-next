@@ -1,6 +1,8 @@
 {
   "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
+  "name": "Monado Next",
+  "repo": "danekon1/monado-next",
   "inputs": [
     {
       "id": "game",
@@ -11,7 +13,7 @@
   "prepare": {
     "program": ["Monado Next.exe"],
     "args": ["--prepare", "--game={input:game}", "--data={data}/game"],
-    "done": ["{data}/game/setup_state.tsv", "{data}/game/xcde.exe"],
+    "done": ["{data}/game/setup_state.tsv", "{data}/game/xcde.exe", "{data}/game/monado-data/sites-exe.sha256"],
     "options": [
       {
         "id": "dlss",
@@ -26,6 +28,115 @@
   "start": {
     "program": ["Monado Next.exe"],
     "args": ["--play", "--data={data}/game"]
+  },
+  "config": [
+    { "id": "graphics", "format": "ini", "file": [{ "path": "{data}/game/nxrt.ini" }] },
+    { "id": "controls", "format": "ini", "file": [{ "path": "{data}/game/controls.ini" }] }
+  ],
+  "settings": [
+    {
+      "id": "frame_rate",
+      "label": "Frame rate",
+      "group": "Graphics",
+      "in": "graphics",
+      "help": "Choose a frame rate target for the next launch. Experimental 120 FPS still needs full playthrough testing.",
+      "choices": [
+        { "label": "60 FPS", "set": { "nvnhle/frame_rate": "60" } },
+        { "label": "120 FPS (experimental)", "set": { "nvnhle/frame_rate": "120" } }
+      ],
+      "defaults": { "nvnhle/frame_rate": "60" }
+    },
+    {
+      "id": "preset",
+      "label": "Graphics preset",
+      "group": "Graphics",
+      "in": "graphics",
+      "help": "Set the output target and the window resizing filter together.",
+      "choices": [
+        { "label": "Game default", "set": { "am/resolution": "", "nvnhle/window_filter": "bilinear" } },
+        { "label": "Low", "set": { "am/resolution": "1280x720", "nvnhle/window_filter": "bilinear" } },
+        { "label": "Medium", "set": { "am/resolution": "1920x1080", "nvnhle/window_filter": "bilinear" } },
+        { "label": "High", "set": { "am/resolution": "2560x1440", "nvnhle/window_filter": "bicubic" } },
+        { "label": "Ultra", "set": { "am/resolution": "3840x2160", "nvnhle/window_filter": "lanczos" } }
+      ],
+      "defaults": { "am/resolution": "", "nvnhle/window_filter": "bilinear" }
+    },
+    {
+      "id": "upscaling",
+      "label": "Image upscaling",
+      "group": "Graphics",
+      "in": "graphics",
+      "help": "Use the game's upscaler, NVIDIA DLSS on supported RTX PCs, or AMD FSR 1.",
+      "choices": [
+        { "label": "Automatic", "set": { "nvnhle/upscaler": "console" } },
+        { "label": "NVIDIA DLSS", "set": { "nvnhle/upscaler": "dlss" } },
+        { "label": "AMD FSR 1", "set": { "nvnhle/upscaler": "fsr1" } },
+        { "label": "Basic scaling", "set": { "nvnhle/upscaler": "off" } }
+      ],
+      "defaults": { "nvnhle/upscaler": "console" }
+    },
+    {
+      "id": "internal_resolution",
+      "label": "Internal resolution",
+      "group": "Graphics",
+      "in": "graphics",
+      "advanced": true,
+      "help": "Change the game's dynamic resolution policy. Individual render passes can still use other sizes.",
+      "choices": [
+        { "label": "Game default", "set": { "nvnhle/scene_resolution": "dynamic" } },
+        { "label": "Higher dynamic resolution", "set": { "nvnhle/scene_resolution": "high" } },
+        { "label": "Full resolution request", "set": { "nvnhle/scene_resolution": "full" } }
+      ],
+      "defaults": { "nvnhle/scene_resolution": "dynamic" }
+    },
+    {
+      "id": "texture_filter",
+      "label": "Anisotropic filtering",
+      "group": "Graphics",
+      "in": "graphics",
+      "advanced": true,
+      "help": "Keeps textures seen at an angle clearer.",
+      "choices": [
+        { "label": "Game default", "set": { "nvnhle/anisotropy": "Default" } },
+        { "label": "Automatic", "set": { "nvnhle/anisotropy": "Automatic" } },
+        { "label": "2×", "set": { "nvnhle/anisotropy": "X2" } },
+        { "label": "4×", "set": { "nvnhle/anisotropy": "X4" } },
+        { "label": "8×", "set": { "nvnhle/anisotropy": "X8" } },
+        { "label": "16×", "set": { "nvnhle/anisotropy": "X16" } }
+      ],
+      "defaults": { "nvnhle/anisotropy": "X16" }
+    },
+    {
+      "id": "motion_blur",
+      "label": "Motion blur",
+      "group": "Graphics",
+      "in": "graphics",
+      "advanced": true,
+      "choices": [
+        { "label": "Game default", "set": { "nvnhle/motion_blur": "game" } },
+        { "label": "Off", "set": { "nvnhle/motion_blur": "off" } }
+      ],
+      "defaults": { "nvnhle/motion_blur": "game" }
+    },
+    {
+      "id": "prompts",
+      "label": "Button prompts",
+      "group": "Controls",
+      "in": "controls",
+      "help": "Automatic selects the last input device at the start of each game session.",
+      "choices": [
+        { "label": "Automatic", "set": { "prompts/style": "auto" } },
+        { "label": "Nintendo Switch", "set": { "prompts/style": "switch" } },
+        { "label": "Xbox", "set": { "prompts/style": "xbox" } },
+        { "label": "PlayStation", "set": { "prompts/style": "playstation" } },
+        { "label": "Keyboard and mouse", "set": { "prompts/style": "keyboard" } }
+      ],
+      "defaults": { "prompts/style": "auto" }
+    }
+  ],
+  "folders": {
+    "game": [{ "path": "{data}/game" }],
+    "logs": [{ "path": "{data}/game/work/logs" }]
   },
   "saves": ["{data}/game/save"]
 }

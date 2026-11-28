@@ -1,0 +1,5 @@
+# XC:DE Switch 2 Edition 2.0.0, checked by the NUP preflight.
+# Just before the native jump impulse call, with the original height scale in s0.
+inline 7100492500
+# The game copies its frame-limiter period factor into s9 here.
+inline 710097970c

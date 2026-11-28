@@ -1,14 +1,53 @@
 diff --git a/third_party/fefw-recomp/MODIFICATIONS.md b/third_party/fefw-recomp/MODIFICATIONS.md
-index b351dbc..40abcf8 100644
+index b351dbc..ea71538 100644
 --- a/third_party/fefw-recomp/MODIFICATIONS.md
 +++ b/third_party/fefw-recomp/MODIFICATIONS.md
-@@ -277,3 +277,6 @@ git log --oneline 6f1d964..HEAD -- third_party/fefw-recomp
+@@ -277,3 +277,10 @@ git log --oneline 6f1d964..HEAD -- third_party/fefw-recomp
    - `runtime/src/gfx/nvn/{nvn_prewarm.cpp,nvn_pipeline.cpp,nvn_gpl.cpp}`, `runtime/docs/CONFIG.md`: add boot shader preparation (`[nvn] shader_prepare`), share prepared Vulkan GPL libraries with runtime `GraphicsPipeline::add_variant()` cache keys, clear per-module prepared caches cleanly on reset, bump `kPrepareScheme` to `2`, and preserve FS outputs when `key.color_count == 0` so prewarmed depth/shadow FS variants match draw-time keys (`0` draw-time stalls).
  - **2026-11-25 (3D texture block depth):**
    - `runtime/src/gfx/nvn/nvn_texture_layout.cpp`, `runtime/tests/gfx/test_nvn_texture.cpp`: size the level-0 block depth of non-sparse 3D textures to the slice count (smallest power of two covering it, at most 16) instead of always 16, and take the 3D block shape from a packaged layout's byte 0 (low half height, high half depth); fixes XC2's 256x128x8 BC4 lightning flipbook drawing as purple stripes. Adds `layout_3d_block_depth_fits_the_slices`.
 +
 +- Monado Next settings: use a shared preset catalogue, persist NVN-HLE changes in one settings write, simplify and restyle F1, and add an input-aware button guide for the external input path.
 +- Route external controller button mapping through the same remaps used by the F1 button guide.
++- Mount locally generated Monado Next prompts and graphics settings on the base and Switch 2 upgrade RomFS layers.
++- Run build-matched runtime cheats on the NVN-HLE guest present path. Expose live profile toggles in F1 and restrict active reads and writes to permitted guest mappings.
++- Add a separately verified Switch 2 Edition High jump hook. It is off by default and changes the existing jump impulse argument only when the rebuilt game calls the checked site.
++- Add Monado Next's opt-in 120 FPS target using the checked XC:DE frame-limiter site and NVN-HLE display pacing. The host clock keeps its original rate, and 60 FPS remains the default.
+diff --git a/third_party/fefw-recomp/runtime/include/nxrt/cheats.h b/third_party/fefw-recomp/runtime/include/nxrt/cheats.h
+index 127f07e..777fc97 100644
+--- a/third_party/fefw-recomp/runtime/include/nxrt/cheats.h
++++ b/third_party/fefw-recomp/runtime/include/nxrt/cheats.h
+@@ -16,14 +16,30 @@ struct RuntimeConfig {
+     uint64_t heap_base = 0;      // 0 -> nxrt::mem::kHeapBase
+     uint64_t alias_base = 0;     // 0 -> nxrt::mem::alias_base()
+     uint64_t main_text_end = 0;  // offsets < main_text_end in Type 0 Main are handled statically by M3 (skipped at runtime)
++    bool guest_memory_only = false;  // host buffers are available to standalone tests only
+ };
+ 
+ struct CheatProgram {
+     std::string mod_name;
+     std::string title;
+     std::vector<uint32_t> words;
++    bool enabled = true;
++    bool ran = false;
+ };
+ 
++struct CheatOption {
++    std::string package;
++    std::string title;
++    bool enabled;
++};
++
++// The game's current profile. Static code patches are excluded.
++std::vector<CheatOption> options();
++bool set_enabled(const std::string& package, const std::string& title, bool enabled);
++bool high_jump_available();
++bool high_jump_enabled();
++bool set_high_jump(bool enabled);
++
+ // Parses active cheat sections matching `enabled_titles` from one Atmosphere `<bid>.txt` file.
+ // Pure static Type-0 writes targeting Main `.text` (`< main_text_end`) are excluded (handled by M3 NSO patching).
+ std::vector<CheatProgram> parse_txt_filtered(
 diff --git a/third_party/fefw-recomp/runtime/include/nxrt/config.h b/third_party/fefw-recomp/runtime/include/nxrt/config.h
 index bebfa30..be4c1cb 100644
 --- a/third_party/fefw-recomp/runtime/include/nxrt/config.h
@@ -54,6 +93,443 @@ index 2f89eca..4d4945d 100644
  // Publishes the external input source's mapped Switch state (buttons + sticks -32767..32767) so the F1 menu's
  // gamepad navigation (- + + chord, A/B/D-pad) and Live Switch Pad Monitor work live. Returns the Switch button mask
  // currently held back from the game by the overlay (e.g. buttons still held right after closing the menu).
+diff --git a/third_party/fefw-recomp/runtime/src/core/cheats.cpp b/third_party/fefw-recomp/runtime/src/core/cheats.cpp
+index a1343b9..d4ac038 100644
+--- a/third_party/fefw-recomp/runtime/src/core/cheats.cpp
++++ b/third_party/fefw-recomp/runtime/src/core/cheats.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <atomic>
+ #include <cctype>
+ #include <cstdio>
+ #include <cstring>
+@@ -14,6 +15,7 @@
+ #include <set>
+ 
+ #include "nxrt/config.h"
++#include "nxrt/hooks.h"
+ #include "nxrt/input_source.h"
+ #include "nxrt/log.h"
+ #include "nxrt/memory.h"
+@@ -24,11 +26,24 @@ namespace {
+ constexpr char kTag[] = "cheats";
+ constexpr char kAppIdDefault[] = "0100e95004038000";
+ constexpr uint32_t kMaxLoopIters = 10000;
++constexpr uint64_t kJumpSite = nxrt::mem::kMainBase + 0x492500;
++constexpr char kMonadoBuildId[] = "bb7b2f62784f5faa1282aa5f5c61ef168763dcd7000000000000000000000000";
++std::atomic<uint32_t> g_jump_hook{0};
++std::atomic<bool> g_high_jump{false};
++
++void raise_jump(::Ctx* ctx, uint64_t, void*) {
++    if (!g_high_jump.load(std::memory_order_relaxed) || ctx->v[0].f[0] != 1.0f) return;
++    ctx->v[0].f[0] = 2.0f;
++    static std::atomic<bool> logged{false};
++    if (!logged.exchange(true, std::memory_order_relaxed))
++        NXLOG_I(kTag, "High jump applied at native jump impulse");
++}
+ 
+ struct State {
+     std::mutex mu;
+     RuntimeConfig cfg{};
+     std::vector<CheatProgram> programs;
++    std::filesystem::path mods_dir;
+     std::string nso_bid;
+     uint64_t nso_text_end = 0;
+     uint64_t pending_main_base = 0;
+@@ -126,11 +141,21 @@ bool page_prot_allows_read(DWORD protect) {
+            base == PAGE_EXECUTE_READ || base == PAGE_EXECUTE_READWRITE || base == PAGE_EXECUTE_WRITECOPY;
+ }
+ 
+-bool safe_read(uint64_t addr, uint32_t width, uint64_t& out) {
++bool guest_data_span(uint64_t addr, uint32_t width, bool write) {
++    const auto region = mem::vm_query(addr);
++    const bool allowed = region.state == mem::kMemCodeData || region.state == mem::kMemHeap ||
++                         region.state == mem::kMemAlias || (!write && region.state == mem::kMemCode);
++    const uint32_t permission = write ? 2 : 1;
++    return allowed && (region.perm & permission) && region.size - (addr - region.addr) >= width;
++}
++
++bool safe_read(uint64_t addr, uint32_t width, uint64_t& out, const RuntimeConfig& cfg) {
+     out = 0;
+     if (!valid_width(width) || addr < 0x10000) return false;
+     if (addr > UINT64_MAX - width) return false;
++    if (cfg.guest_memory_only && !guest_data_span(addr, width, false)) return false;
+     if (!nxrt::mem::is_mapped(addr, width)) {
++        if (cfg.guest_memory_only) return false;
+         // VirtualQuery fallback for standalone tests using regular heap/stack/VirtualAlloc buffers outside nxrt::mem sections.
+         MEMORY_BASIC_INFORMATION mbi{};
+         if (VirtualQuery(reinterpret_cast<const void*>(addr), &mbi, sizeof mbi) != sizeof mbi) return false;
+@@ -145,10 +170,13 @@ bool safe_read(uint64_t addr, uint32_t width, uint64_t& out) {
+     return true;
+ }
+ 
+-bool safe_write(uint64_t addr, uint32_t width, uint64_t val, bool& warned) {
++bool safe_write(uint64_t addr, uint32_t width, uint64_t val, bool& warned, const RuntimeConfig& cfg) {
+     if (!valid_width(width) || addr < 0x10000 || addr > UINT64_MAX - width) return false;
++    if (cfg.guest_memory_only && !guest_data_span(addr, width, true)) return false;
+     // Commit lazy heap pages first if inside nxrt heap view, then verify VirtualQuery write protection.
+-    (void)nxrt::mem::is_mapped(addr, width);
++    if (!nxrt::mem::is_mapped(addr, width) && cfg.guest_memory_only) return false;
++    if (cfg.guest_memory_only && addr >= effective_main_base(cfg) &&
++        addr - effective_main_base(cfg) < cfg.main_text_end) return false;
+     MEMORY_BASIC_INFORMATION mbi{};
+     if (VirtualQuery(reinterpret_cast<const void*>(addr), &mbi, sizeof mbi) != sizeof mbi) {
+         if (!warned) { warned = true; NXLOG_W(kTag, "cheat write skipped unmapped address 0x%llx", static_cast<unsigned long long>(addr)); }
+@@ -306,24 +334,27 @@ std::map<std::string, std::vector<std::string>> read_cheats_enabled_tsv(const st
+ 
+ }  // namespace
+ 
+-std::vector<CheatProgram> parse_txt_filtered(
++static std::vector<CheatProgram> parse_cheats(
+     const std::string& mod_name,
+     const std::string& text,
+     uint64_t main_text_end,
+-    const std::vector<std::string>& enabled_titles) {
++    const std::vector<std::string>& enabled_titles,
++    bool list_disabled) {
+     std::vector<CheatProgram> out;
+     std::set<std::string> wanted(enabled_titles.begin(), enabled_titles.end());
+     std::string cur_title;
+     std::vector<uint32_t> cur_words;
++    bool malformed = false;
+ 
+     auto flush = [&]() {
+-        if (!cur_title.empty() && !cur_words.empty() && wanted.count(cur_title)) {
+-            if (!is_pure_static_text_code(cur_words, main_text_end)) {
+-                out.push_back(CheatProgram{mod_name, cur_title, cur_words});
+-            }
++        const bool enabled = wanted.count(cur_title) != 0;
++        if (!cur_title.empty() && !cur_words.empty() && (enabled || list_disabled) && (!list_disabled || !malformed) &&
++            !is_pure_static_text_code(cur_words, main_text_end)) {
++            out.push_back(CheatProgram{mod_name, cur_title, cur_words, enabled});
+         }
+         cur_title.clear();
+         cur_words.clear();
++        malformed = false;
+     };
+ 
+     size_t pos = 0;
+@@ -350,6 +381,8 @@ std::vector<CheatProgram> parse_txt_filtered(
+             const std::string tok = line.substr(i, j - i);
+             if (tok.size() == 8 && is_hex(tok)) {
+                 cur_words.push_back(static_cast<uint32_t>(std::strtoul(tok.c_str(), nullptr, 16)));
++            } else {
++                malformed = true;
+             }
+             i = j;
+         }
+@@ -358,6 +391,32 @@ std::vector<CheatProgram> parse_txt_filtered(
+     return out;
+ }
+ 
++std::vector<CheatProgram> parse_txt_filtered(const std::string& mod_name, const std::string& text,
++                                            uint64_t main_text_end, const std::vector<std::string>& enabled_titles) {
++    return parse_cheats(mod_name, text, main_text_end, enabled_titles, false);
++}
++
++static bool supported_live(const CheatProgram& program, uint64_t text_end) {
++    const auto& words = program.words;
++    for (size_t pc = 0; pc < words.size();) {
++        const uint32_t word = words[pc];
++        const unsigned op = word >> 28;
++        const unsigned width = (word >> 24) & 0xF;
++        const unsigned region = (word >> 20) & 0xF;
++        const size_t len = instr_words(words, pc);
++        if (op > 9 || len > words.size() - pc) return false;
++        if ((op == 0 || op == 1 || op == 5 || op == 6 || op == 7 || op == 9) && !valid_width(width))
++            return false;
++        if ((op == 0 || op == 1 || op == 5) && region > 3) return false;
++        if (op == 0 && (region == 0 || region == 3)) {
++            const uint64_t offset = (static_cast<uint64_t>(word & 0xFF) << 32) | words[pc + 1];
++            if (offset < text_end) return false;
++        }
++        pc += len;
++    }
++    return true;
++}
++
+ void exec_program(const CheatProgram& prog, const RuntimeConfig& cfg, uint64_t held_buttons) {
+     State& st = state();
+     std::array<uint64_t, 16> regs{};
+@@ -369,9 +428,7 @@ void exec_program(const CheatProgram& prog, const RuntimeConfig& cfg, uint64_t h
+     const size_t n = words.size();
+     size_t pc = 0;
+     size_t steps = 0;
+-    uint32_t skip_depth = 0;
+-
+-    auto skip_to_matching_end = [&](size_t start_pc) -> size_t {
++    auto skip_to_branch_end = [&](size_t start_pc, bool allow_else) -> size_t {
+         size_t p = start_pc;
+         uint32_t depth = 1;
+         while (p < n) {
+@@ -382,10 +439,11 @@ void exec_program(const CheatProgram& prog, const RuntimeConfig& cfg, uint64_t h
+                 ++depth;
+             } else if (op == 2) {
+                 const uint32_t sub = (w0 >> 24) & 0xF;
+-                if (sub == 1 && depth == 1) {
+-                    return p + adv; // Else branch matches outer skipped block
++                if (sub == 1) {
++                    if (allow_else && depth == 1) return p + adv;
++                } else if (--depth == 0) {
++                    return p + adv;
+                 }
+-                if (--depth == 0) return p + adv;
+             }
+             p += adv;
+         }
+@@ -407,7 +465,7 @@ void exec_program(const CheatProgram& prog, const RuntimeConfig& cfg, uint64_t h
+                 const uint64_t off = (static_cast<uint64_t>(w0 & 0xFF) << 32) | words[pc + 1];
+                 const uint64_t val = (width == 8) ? ((static_cast<uint64_t>(words[pc + 2]) << 32) | words[pc + 3]) : words[pc + 2];
+                 const uint64_t base = region_base(cfg, static_cast<uint8_t>(region));
+-                if (base) (void)safe_write(base + off + regs[r], width, val, st.warned_unsafe);
++                if (base) (void)safe_write(base + off + regs[r], width, val, st.warned_unsafe, cfg);
+                 pc += len;
+                 break;
+             }
+@@ -419,17 +477,16 @@ void exec_program(const CheatProgram& prog, const RuntimeConfig& cfg, uint64_t h
+                 const uint64_t cmp = (width == 8) ? ((static_cast<uint64_t>(words[pc + 2]) << 32) | words[pc + 3]) : words[pc + 2];
+                 const uint64_t base = region_base(cfg, static_cast<uint8_t>(region));
+                 uint64_t mem_v = 0;
+-                const bool ok = base && safe_read(base + off, width, mem_v) && eval_cond(cond, mem_v, cmp & width_mask(width));
+-                pc = ok ? (pc + len) : skip_to_matching_end(pc + len);
++                const bool ok = base && safe_read(base + off, width, mem_v, cfg) && eval_cond(cond, mem_v, cmp & width_mask(width));
++                pc = ok ? (pc + len) : skip_to_branch_end(pc + len, true);
+                 break;
+             }
+             case 2: {
+                 const uint32_t sub = (w0 >> 24) & 0xF;
+                 if (sub == 1) {
+                     // Entered `Else` at end of a true `If` branch -> skip until matching `EndIf`
+-                    pc = skip_to_matching_end(pc + len);
++                    pc = skip_to_branch_end(pc + len, false);
+                 } else {
+-                    if (skip_depth > 0) --skip_depth;
+                     pc += len;
+                 }
+                 break;
+@@ -484,7 +541,7 @@ void exec_program(const CheatProgram& prog, const RuntimeConfig& cfg, uint64_t h
+                 const uint64_t off = (static_cast<uint64_t>(w0 & 0xFF) << 32) | words[pc + 1];
+                 const uint64_t addr = load_reg_rel ? (regs[r] + off) : (region_base(cfg, static_cast<uint8_t>(region)) + off);
+                 uint64_t val = 0;
+-                if (!safe_read(addr, width, val)) {
++                if (!safe_read(addr, width, val, cfg)) {
+                     return; // broken pointer chain -> abort this cheat safely for this frame
+                 }
+                 regs[r] = val;
+@@ -500,7 +557,7 @@ void exec_program(const CheatProgram& prog, const RuntimeConfig& cfg, uint64_t h
+                 const uint64_t val = (static_cast<uint64_t>(words[pc + 1]) << 32) | words[pc + 2];
+                 const uint64_t addr = regs[r] + (off_en ? regs[r_off] : 0ull);
+                 if (valid_width(width)) {
+-                    (void)safe_write(addr, width, val, st.warned_unsafe);
++                    (void)safe_write(addr, width, val, st.warned_unsafe, cfg);
+                     if (inc) regs[r] += width;
+                 }
+                 pc += len;
+@@ -517,7 +574,7 @@ void exec_program(const CheatProgram& prog, const RuntimeConfig& cfg, uint64_t h
+             case 8: {
+                 const uint64_t mask = static_cast<uint64_t>(w0 & 0x0FFFFFFFull);
+                 const bool ok = (held_buttons & mask) == mask;
+-                pc = ok ? (pc + len) : skip_to_matching_end(pc + len);
++                pc = ok ? (pc + len) : skip_to_branch_end(pc + len, true);
+                 break;
+             }
+             case 9: {
+@@ -603,7 +660,6 @@ void register_main_nso(const std::string& build_id, uint64_t text_end) {
+ 
+ static void load_from_config_locked(uint64_t main_base) {
+     const std::string mods_str = config_get_str("fs", "mods", "");
+-    if (mods_str.empty()) return;
+     const std::string exefs_str = config_get_str("fs", "exefs", "");
+     auto [bid, text_end] = exefs_str.empty() ? std::pair<std::string, uint64_t>{"", 0} : read_main_exefs_info(exefs_str);
+ 
+@@ -616,28 +672,40 @@ static void load_from_config_locked(uint64_t main_base) {
+     cfg.heap_base = nxrt::mem::kHeapBase;
+     cfg.alias_base = nxrt::mem::alias_base();
+     cfg.main_text_end = text_end;
++    cfg.guest_memory_only = true;
+ 
+     const auto disabled = split_csv(config_get_str("mods", "disabled", ""));
+     const auto pending = split_csv(config_get_str("mods", "pending_rebuild", ""));
+     st.cfg = cfg;
+     st.programs.clear();
++    st.mods_dir.clear();
+     st.initialized = true;
+     st.pending_config_load = false;
++    if (mods_str.empty() || bid.empty() || text_end == 0) return;
+ 
+     std::error_code ec;
+-    const std::filesystem::path mods_dir(mods_str);
++    const auto mods_dir = std::filesystem::path(std::u8string(mods_str.begin(), mods_str.end()));
+     if (!std::filesystem::is_directory(mods_dir, ec)) return;
++    st.mods_dir = mods_dir;
+     const auto enabled_map = read_cheats_enabled_tsv(mods_dir);
+-    if (enabled_map.empty()) return;
+-
+-    for (const auto& [mod_name, titles] : enabled_map) {
++    const std::vector<std::string> empty_titles;
++    std::vector<std::filesystem::path> packages;
++    for (const auto& entry : std::filesystem::directory_iterator(mods_dir, ec)) {
++        if (entry.is_directory(ec) && !entry.is_symlink(ec)) packages.push_back(entry.path());
++    }
++    std::sort(packages.begin(), packages.end());
++    std::set<std::pair<std::string, std::string>> listed;
++    for (const auto& mod_dir : packages) {
++        const auto name = mod_dir.filename().u8string();
++        const std::string mod_name(name.begin(), name.end());
++        if (mod_name.empty() || mod_name.front() == '.' || mod_name.find_first_of("\t\r\n") != std::string::npos) continue;
++        const auto enabled = enabled_map.find(mod_name);
++        const auto& titles = enabled == enabled_map.end() ? empty_titles : enabled->second;
+         if (list_has(disabled, mod_name)) continue;
+         if (list_has(pending, mod_name)) {
+             NXLOG_W(kTag, "cheats: %s held off until Set up rebuilds code patches", mod_name.c_str());
+             continue;
+         }
+-        const std::filesystem::path mod_dir = mods_dir / mod_name;
+-        if (!std::filesystem::is_directory(mod_dir, ec)) continue;
+         std::set<std::filesystem::path> seen;
+         for (const auto& root : cheat_roots_for_mod(mod_dir)) {
+             std::vector<std::filesystem::path> files;
+@@ -650,19 +718,42 @@ static void load_from_config_locked(uint64_t main_base) {
+             for (const auto& fp : files) {
+                 const std::string stem = fp.stem().string();
+                 if (!cheat_bid_matches(stem, bid)) continue;
++                const auto size = std::filesystem::file_size(fp, ec);
++                if (ec || size > 1024 * 1024) continue;
+                 const auto canon = std::filesystem::weakly_canonical(fp, ec);
+                 if (!seen.insert(canon).second) continue;
+                 std::ifstream in(fp, std::ios::binary);
+                 if (!in) continue;
+                 const std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+-                auto progs = parse_txt_filtered(mod_name, content, cfg.main_text_end, titles);
+-                st.programs.insert(st.programs.end(), std::make_move_iterator(progs.begin()), std::make_move_iterator(progs.end()));
++                for (auto& program : parse_cheats(mod_name, content, cfg.main_text_end, titles, true)) {
++                    if (!supported_live(program, cfg.main_text_end) ||
++                        program.title.find_first_of("\t\r\n") != std::string::npos) continue;
++                    if (listed.emplace(mod_name, program.title).second) st.programs.push_back(std::move(program));
++                }
+             }
+         }
+     }
+     if (!st.programs.empty()) {
+-        NXLOG_I(kTag, "loaded %zu active runtime cheat(s) from %s (text_end=0x%llx)",
+-                st.programs.size(), mods_str.c_str(), static_cast<unsigned long long>(text_end));
++        const auto enabled = std::count_if(st.programs.begin(), st.programs.end(), [](const CheatProgram& p) { return p.enabled; });
++        NXLOG_I(kTag, "loaded %zu runtime cheat option(s), %zu enabled", st.programs.size(), static_cast<size_t>(enabled));
++    }
++}
++
++static void register_builtin_sites(const std::string& build_id) {
++    if (build_id == kMonadoBuildId && config_get_bool("monado", "built_in_sites", false) &&
++        g_jump_hook.load(std::memory_order_relaxed) == 0) {
++        constexpr std::array<uint32_t, 8> original{
++            0xaa1303e0, 0x9400002c, 0xbd001e80, 0x1e2e1000,
++            0xaa1403e0, 0x97fed9e8, 0xaa1403e0, 0x97fed4ee};
++        constexpr uint64_t first = kJumpSite - 5 * sizeof(uint32_t);
++        if (mem::is_mapped(first, sizeof original) &&
++            std::memcmp(reinterpret_cast<const void*>(first), original.data(), sizeof original) == 0) {
++            g_high_jump.store(config_get_bool("cheats", "high_jump", false), std::memory_order_relaxed);
++            g_jump_hook.store(hook_add_inline(kJumpSite, raise_jump), std::memory_order_release);
++            NXLOG_I(kTag, "Monado Next High jump available");
++        } else {
++            NXLOG_W(kTag, "High jump disabled because the native jump instructions differ");
++        }
+     }
+ }
+ 
+@@ -674,15 +765,67 @@ void init_from_config(uint64_t main_base) {
+     st.initialized = false;
+     st.programs.clear();
+     if (!st.nso_bid.empty() && st.nso_text_end > 0) {
++        register_builtin_sites(st.nso_bid);
+         load_from_config_locked(main_base);
+     }
+ }
+ 
++bool high_jump_available() { return g_jump_hook.load(std::memory_order_acquire) != 0; }
++bool high_jump_enabled() { return g_high_jump.load(std::memory_order_relaxed); }
++bool set_high_jump(bool enabled) {
++    if (!high_jump_available() || !config_write("cheats", "high_jump", enabled ? "1" : "0")) return false;
++    g_high_jump.store(enabled, std::memory_order_relaxed);
++    NXLOG_I(kTag, "%s High jump", enabled ? "enabled" : "disabled");
++    return true;
++}
++
++std::vector<CheatOption> options() {
++    State& st = state();
++    std::lock_guard<std::mutex> lk(st.mu);
++    std::vector<CheatOption> result;
++    for (const auto& program : st.programs) result.push_back({program.mod_name, program.title, program.enabled});
++    return result;
++}
++
++bool set_enabled(const std::string& package, const std::string& title, bool enabled) {
++    State& st = state();
++    std::lock_guard<std::mutex> lk(st.mu);
++    const auto match = std::find_if(st.programs.begin(), st.programs.end(), [&](const CheatProgram& p) {
++        return p.mod_name == package && p.title == title;
++    });
++    if (match == st.programs.end() || st.mods_dir.empty()) return false;
++    auto settings = read_cheats_enabled_tsv(st.mods_dir);
++    auto& titles = settings[package];
++    titles.erase(std::remove(titles.begin(), titles.end(), title), titles.end());
++    if (enabled) titles.push_back(title);
++
++    const auto target = st.mods_dir / L".cheats_enabled.tsv";
++    const auto pending = st.mods_dir / (L".cheats_enabled." + std::to_wstring(GetCurrentProcessId()) + L".tmp");
++    std::ofstream file(pending, std::ios::binary | std::ios::trunc);
++    for (const auto& [name, choices] : settings) {
++        for (const auto& choice : choices) file << name << '\t' << choice << '\n';
++    }
++    file.close();
++    if (!file || !MoveFileExW(pending.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING)) {
++        DeleteFileW(pending.c_str());
++        return false;
++    }
++    match->enabled = enabled;
++    match->ran = false;
++    NXLOG_I(kTag, "%s %s / %s", enabled ? "enabled" : "disabled", package.c_str(), title.c_str());
++    return true;
++}
++
+ void tick_with_buttons(uint64_t held_buttons) {
+     State& st = state();
+     std::lock_guard<std::mutex> lk(st.mu);
+-    for (const auto& prog : st.programs) {
++    for (auto& prog : st.programs) {
++        if (!prog.enabled) continue;
+         exec_program(prog, st.cfg, held_buttons);
++        if (!prog.ran) {
++            prog.ran = true;
++            NXLOG_I(kTag, "executed runtime cheat %s / %s", prog.mod_name.c_str(), prog.title.c_str());
++        }
+     }
+ }
+ 
+@@ -691,8 +834,12 @@ void tick() {
+         State& st = state();
+         std::lock_guard<std::mutex> lk(st.mu);
+         if (st.pending_config_load && !st.initialized) {
+-            load_from_config_locked(st.pending_main_base);
++            if (!st.nso_bid.empty()) {
++                register_builtin_sites(st.nso_bid);
++                load_from_config_locked(st.pending_main_base);
++            }
+         }
++        if (std::none_of(st.programs.begin(), st.programs.end(), [](const CheatProgram& p) { return p.enabled; })) return;
+     }
+     uint64_t held = 0;
+     if (auto src = nxrt::hid::input_source()) {
+@@ -716,6 +863,8 @@ void clear() {
+     std::lock_guard<std::mutex> lk(st.mu);
+     st.programs.clear();
+     st.initialized = false;
++    g_high_jump.store(false, std::memory_order_relaxed);
++    if (const uint32_t id = g_jump_hook.exchange(0, std::memory_order_acq_rel)) hook_remove(id);
+ }
+ 
+ }  // namespace nxrt::cheats
 diff --git a/third_party/fefw-recomp/runtime/src/diag/config.cpp b/third_party/fefw-recomp/runtime/src/diag/config.cpp
 index 1ecf888..de952ea 100644
 --- a/third_party/fefw-recomp/runtime/src/diag/config.cpp
@@ -115,6 +591,122 @@ index 1ecf888..de952ea 100644
      return true;
  }
  
+diff --git a/third_party/fefw-recomp/runtime/src/gfx/nvn/nvn_n2den.cpp b/third_party/fefw-recomp/runtime/src/gfx/nvn/nvn_n2den.cpp
+index 44193eb..58a8152 100644
+--- a/third_party/fefw-recomp/runtime/src/gfx/nvn/nvn_n2den.cpp
++++ b/third_party/fefw-recomp/runtime/src/gfx/nvn/nvn_n2den.cpp
+@@ -23,13 +23,16 @@
+ 
+ #include "nvnhle/embed.h"
+ #include "nxrt/abi.h"
++#include "nxrt/cheats.h"
+ #include "nxrt/config.h"
+ #include "nxrt/dispatch.h"
++#include "nxrt/hooks.h"
+ #include "nxrt/kernel.h"
+ #include "nxrt/log.h"
+ #include "nxrt/memory.h"
+ #include "nxrt/nvn.h"
+ #include "nxrt/overlay.h"
++#include "nxrt/play.h"
+ 
+ namespace nxrt::nvn::n2den {
+ namespace {
+@@ -42,9 +45,45 @@ std::atomic<bool> g_active{false};
+ std::mutex g_mu;
+ std::unordered_map<std::string, uint64_t> g_addresses;  // name -> thunk address
+ size_t g_next_slot = 0;
++std::atomic<size_t> g_present_slot{kSlots};
++constexpr uint64_t kPacingSite = mem::kMainBase + 0x97970c;
++uint32_t g_pacing_hook = 0;
++
++void SetExperimentalFramePeriod(::Ctx* c, uint64_t, void*) {
++    // This is the game's wait-period multiplier. Its clocks still measure wall time.
++    if (c->x[8] != 0x3f7f3b64u) return;
++    c->x[8] = 0x3eff3b64u;
++    static std::atomic<bool> reported{false};
++    if (!reported.exchange(true, std::memory_order_relaxed))
++        NXLOG_I(kTag, "120 FPS (experimental): native frame-limiter hook active");
++}
++
++bool SetExperimentalPacing(uint64_t program_id) {
++    if (config_get_int("nvnhle", "frame_rate", 60) != 120) return false;
++    constexpr std::array<uint32_t, 3> original{0x72a7efe8, 0x1e270109, 0x1400000d};
++    constexpr uint64_t first = kPacingSite - sizeof(uint32_t);
++    if (program_id != 0x0400FF500E34A001ull || !config_get_bool("monado", "built_in_sites", false) ||
++        !mem::is_mapped(first, sizeof original) ||
++        std::memcmp(reinterpret_cast<const void*>(first), original.data(), sizeof original) != 0) {
++        NXLOG_W(kTag, "120 FPS requires the Monado Next build with its timing hook. Using 60 FPS.");
++        return false;
++    }
++    // Set both the virtual display period and the game wait period. The probe
++    // confirmed that changing the virtual display alone leaves the game at 60.
++    if (N2denNvnhle::SetSetting("frame_pacing_mode", "Target_120") &&
++        N2denNvnhle::SetSetting("use_speed_limit", "true") &&
++        N2denNvnhle::SetSetting("speed_limit", "200")) return true;
++    N2denNvnhle::SetSetting("frame_pacing_mode", "Target_60");
++    N2denNvnhle::SetSetting("use_speed_limit", "true");
++    N2denNvnhle::SetSetting("speed_limit", "100");
++    NXLOG_W(kTag, "The renderer rejected 120 FPS. Using 60 FPS.");
++    return false;
++}
+ 
+ template <size_t I>
+ void Trampoline(::Ctx* c) {
++    if (g_present_slot.load(std::memory_order_relaxed) == I && !play::overlay_blocks_game())
++        cheats::tick();
+     N2denNvnhle::GuestRegisters r;
+     static_assert(sizeof(r.x) == sizeof(c->x) && sizeof(r.v) == sizeof(c->v));
+     std::memcpy(r.x, c->x, sizeof(r.x));
+@@ -75,6 +114,8 @@ uint64_t Resolve(const char* name) {
+         return 0;
+     }
+     const size_t slot = g_next_slot++;
++    if (std::strcmp(name, "nvnQueuePresentTexture") == 0)
++        g_present_slot.store(slot, std::memory_order_relaxed);
+     g_ids[slot].store(id, std::memory_order_relaxed);
+     const std::string thunk_name = std::string{"n2den/"} + name;
+     const uint64_t address = hle_register(thunk_name.c_str(), g_table[slot]);
+@@ -132,6 +173,13 @@ void ApplyConfiguredSettings() {
+         if (!known) NXLOG_W("n2den", "[nvnhle] %s = %s is not one of its values: NVN-HLE's default", m.ini, v.c_str());
+     }
+     // The DLSS model is read once, from the environment (nvn_dlss.cpp Preset): default K, "default" = the driver's choice
++    const auto anisotropy = config_get_str("nvnhle", "anisotropy", "X16");
++    if (!N2denNvnhle::SetSetting("max_anisotropy", anisotropy.c_str())) {
++        NXLOG_W(kTag, "Invalid anisotropic filtering value: %s; using X16", anisotropy.c_str());
++        N2denNvnhle::SetSetting("max_anisotropy", "X16");
++    }
++    NXLOG_I(kTag, "anisotropic filtering %s", N2denNvnhle::GetSetting("max_anisotropy").c_str());
++
+     std::string model = config_get_str("nvnhle", "dlss_model", "K");
+     if (!std::getenv("EDEN_NX2_DLSS_PRESET")) _putenv_s("EDEN_NX2_DLSS_PRESET", model == "default" ? "default" : model.substr(0, 1).c_str());
+ }
+@@ -186,11 +234,14 @@ bool start(const StartDesc& desc, std::string* error) {
+     info.host.unmap_view = UnmapView;
+     std::string err;
+     ApplyConfiguredSettings();
++    const bool experimental_pacing = SetExperimentalPacing(info.program_id);
+     if (!N2denNvnhle::Start(info, &err)) {
+         NXLOG_E(kTag, "n2den NVN-HLE failed to start: %s", err.c_str());
+         if (error) *error = err;
+         return false;
+     }
++    if (experimental_pacing) g_pacing_hook = hook_add_inline(kPacingSite, SetExperimentalFramePeriod);
++    NXLOG_I(kTag, "Frame rate target: %s", experimental_pacing ? "120 FPS (experimental)" : "60 FPS");
+     g_active.store(true, std::memory_order_release);
+     set_proc_resolver(&Resolve);
+     NXLOG_I(kTag, "n2den NVN-HLE started: %zu NVN functions, %ux%u", N2denNvnhle::FunctionCount(), desc.width, desc.height);
+@@ -202,6 +253,10 @@ bool start(const StartDesc& desc, std::string* error) {
+ 
+ void stop() {
+     if (!g_active.exchange(false)) return;
++    if (g_pacing_hook) {
++        hook_remove(g_pacing_hook);
++        g_pacing_hook = 0;
++    }
+     set_proc_resolver(nullptr);
+     N2denNvnhle::Stop();
+ }
 diff --git a/third_party/fefw-recomp/runtime/src/gfx/play/pad_map.cpp b/third_party/fefw-recomp/runtime/src/gfx/play/pad_map.cpp
 index c29be91..7b0db89 100644
 --- a/third_party/fefw-recomp/runtime/src/gfx/play/pad_map.cpp
@@ -155,10 +747,15 @@ index 2feb0e6..bc2e9ef 100644
  
  // The right stick as the game's look input, in play: vertical flipped when cfg.invert_y, both axes times cfg.look_sens (clamped to 0.25..3), then pulled back
 diff --git a/third_party/fefw-recomp/runtime/src/gfx/play/play.cpp b/third_party/fefw-recomp/runtime/src/gfx/play/play.cpp
-index b101df8..a67ceab 100644
+index b101df8..ed6d606 100644
 --- a/third_party/fefw-recomp/runtime/src/gfx/play/play.cpp
 +++ b/third_party/fefw-recomp/runtime/src/gfx/play/play.cpp
-@@ -30,6 +30,7 @@
+@@ -27,9 +27,12 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <filesystem>
++#include <fstream>
  #include <memory>
  #include <mutex>
  #include <thread>
@@ -166,7 +763,7 @@ index b101df8..a67ceab 100644
  #include <vector>
  
  #include "nxrt/audio_sink.h"
-@@ -746,10 +747,12 @@ void handle_event(const input::Event& e, uint64_t now) {
+@@ -746,10 +749,12 @@ void handle_event(const input::Event& e, uint64_t now) {
          if (e.type == EventType::KeyDown && !(e.flags & input::kFlagRepeat)) toggle_fps_counter();
          return;
      }
@@ -181,7 +778,7 @@ index b101df8..a67ceab 100644
      switch (e.type) {
          case EventType::Quit:
              if (st.quit_on_close) quit_now("window closed");
-@@ -827,7 +830,8 @@ void handle_event(const input::Event& e, uint64_t now) {
+@@ -827,7 +832,8 @@ void handle_event(const input::Event& e, uint64_t now) {
          case EventType::GamepadAdded:
              NXLOG_I(kTag, "controller %u connected", static_cast<unsigned>(e.u.gamepad.id));
              // a pad that replaces the one in use: the prompts follow its kind at once (without it they change at the first press)
@@ -191,7 +788,7 @@ index b101df8..a67ceab 100644
              break;
          case EventType::GamepadRemoved:
              NXLOG_I(kTag, "controller %u disconnected", static_cast<unsigned>(e.u.gamepad.id));
-@@ -910,6 +914,49 @@ void poll_pads(uint64_t now) {
+@@ -910,6 +916,62 @@ void poll_pads(uint64_t now) {
      st.source_owner->set_pad(pf);
  }
  
@@ -206,6 +803,19 @@ index b101df8..a67ceab 100644
 +    input::GamepadInfo pads[1];
 +    pin.connected_pad_kind = input::gamepad_list(pads, 1) > 0 ? static_cast<int>(pads[0].kind) : -1;
 +    prompts_update(st.settings, pin);
++    if (pin.requested == PromptStyle::Auto && st.last_dev != LastDevice::None) {
++        static const wchar_t* path = _wgetenv(L"NXRT_MONADO_PROMPT_DEVICE");
++        static PromptStyle saved = PromptStyle::Auto;
++        const PromptStyle style = prompts_effective_style();
++        if (path && *path && style != saved) {
++            const std::filesystem::path file(path);
++            const auto pending = std::filesystem::path(file).concat(L".tmp");
++            std::ofstream output(pending, std::ios::binary);
++            output << prompts_effective_name() << '\n';
++            output.close();
++            if (output && MoveFileExW(pending.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING)) saved = style;
++        }
++    }
 +}
 +
 +void observe_external_pad_activity(G& st) {
@@ -241,7 +851,7 @@ index b101df8..a67ceab 100644
  // set while update_hook runs: keyboard_service stays out of it
  thread_local bool t_in_update = false;
  
-@@ -1045,18 +1092,7 @@ int update_hook(::Ctx*, uint64_t, void*) {
+@@ -1045,18 +1107,7 @@ int update_hook(::Ctx*, uint64_t, void*) {
      else ctx = gf.play_ctx;
      st.engine->set_context(ctx, now);
  
@@ -261,7 +871,7 @@ index b101df8..a67ceab 100644
  
      const bool overlay_visible = st.overlay && st.overlay->blocks_game();
      if (overlay_visible && !st.overlay_was_visible) st.engine->release_all(now);
-@@ -1195,6 +1231,10 @@ void keyboard_service() {
+@@ -1195,6 +1246,10 @@ void keyboard_service() {
          const bool overlay_blocks = swkbd || (st.overlay && st.overlay->blocks_game());
          platform::set_cursor_visible(!should_autohide_fullscreen_cursor(now, overlay_blocks));
      }
@@ -272,7 +882,7 @@ index b101df8..a67ceab 100644
      if (swkbd) {
          poll_pads(now);
          nvn::present_last_frame_again();
-@@ -1714,6 +1754,24 @@ LivePadConfig live_pad_config() {
+@@ -1714,6 +1769,24 @@ LivePadConfig live_pad_config() {
      return c;
  }
  
@@ -298,7 +908,7 @@ index b101df8..a67ceab 100644
      G& st = g();
      st.ext_pad_buttons.store(buttons, std::memory_order_relaxed);
 diff --git a/third_party/fefw-recomp/runtime/src/gfx/play/play_ui.cpp b/third_party/fefw-recomp/runtime/src/gfx/play/play_ui.cpp
-index c5593e1..6bda051 100644
+index c5593e1..f62b98f 100644
 --- a/third_party/fefw-recomp/runtime/src/gfx/play/play_ui.cpp
 +++ b/third_party/fefw-recomp/runtime/src/gfx/play/play_ui.cpp
 @@ -1,6 +1,6 @@
@@ -309,7 +919,7 @@ index c5593e1..6bda051 100644
  //
  // Two-pane card-row interaction & layout adapted from totk-pc-recomp (runtime/ui/option_rows.cpp & menu.cpp,
  // MIT License, https://github.com/valentderah/totk-pc-recomp) and SavageWindRecomp (MIT License).
-@@ -13,6 +13,10 @@
+@@ -13,12 +13,17 @@
  #include <cstdint>
  #include <cstdio>
  #include <cstring>
@@ -320,7 +930,14 @@ index c5593e1..6bda051 100644
  #include <string>
  #include <vector>
  
-@@ -35,6 +39,7 @@
+ #include "imgui.h"
+ #include "imgui_internal.h"
+ #include "nxrt/audio_sink.h"
++#include "nxrt/cheats.h"
+ #include "nxrt/extras.h"
+ #include "extras/hdr_pattern.h"
+ #include "extras/temporal.h"
+@@ -35,6 +40,7 @@
  #include "nxrt/platform.h"
  #include "play_game.h"
  #include "play_hints.h"
@@ -328,7 +945,7 @@ index c5593e1..6bda051 100644
  
  namespace nxrt::play {
  
-@@ -42,17 +47,17 @@ namespace {
+@@ -42,17 +48,17 @@ namespace {
  
  namespace hid = nxrt::hid;
  
@@ -354,12 +971,13 @@ index c5593e1..6bda051 100644
  const ImU32 kColOrange = IM_COL32(242, 168, 78, 255);
  const ImU32 kColWhite = IM_COL32(242, 246, 250, 255);
  const ImU32 kColDim = IM_COL32(150, 170, 190, 255);
-@@ -203,7 +208,22 @@ constexpr SwitchButton kSwitchButtons[] = {
+@@ -203,7 +209,27 @@ constexpr SwitchButton kSwitchButtons[] = {
  constexpr int kSwitchButtonCount = static_cast<int>(sizeof kSwitchButtons / sizeof kSwitchButtons[0]);
  
  // ---- Working state ------------------------------------------------------------------------------------------------------------------
 +struct NvnOptions {
 +    std::string resolution, upscaler = "console", model = "K", filter = "bilinear", sync = "mailbox";
++    std::string anisotropy = "X16", scene_resolution = "dynamic", motion_blur = "game", frame_rate = "60";
 +};
 +
 +NvnOptions load_nvn_options() {
@@ -369,6 +987,10 @@ index c5593e1..6bda051 100644
 +        config_get_str("nvnhle", "dlss_model", "K"),
 +        config_get_str("nvnhle", "window_filter", "bilinear"),
 +        config_get_str("nvnhle", "vsync", "mailbox"),
++        config_get_str("nvnhle", "anisotropy", "X16"),
++        config_get_str("nvnhle", "scene_resolution", "dynamic"),
++        config_get_str("nvnhle", "motion_blur", "game"),
++        config_get_str("nvnhle", "frame_rate", "60"),
 +    };
 +}
 +
@@ -377,7 +999,16 @@ index c5593e1..6bda051 100644
      bool loaded = false;
      bool dirty = false;
      Settings edit;
-@@ -305,6 +325,27 @@ void apply_now(UiHost& host, Page& p) {
+@@ -220,7 +246,7 @@ struct Page {
+     double monitors_at = -1e9;
+     std::vector<std::string> audio_devices;
+     bool audio_loaded = false;
+-    int active_tab = 0;   // 0 Display, 1 Graphics, 2 Audio, 3 Controls, 4 Overlay
++    int active_tab = 0;
+ };
+ 
+ void mark(Page& p) { p.dirty = true; }
+@@ -305,6 +331,31 @@ void apply_now(UiHost& host, Page& p) {
      stop_rebind(host, p);
      p.edit.fps = host.settings().fps;
      sanitize(p.edit);
@@ -392,6 +1023,10 @@ index c5593e1..6bda051 100644
 +        add("nvnhle", "dlss_model", saved.model, p.nvnhle.model);
 +        add("nvnhle", "window_filter", saved.filter, p.nvnhle.filter);
 +        add("nvnhle", "vsync", saved.sync, p.nvnhle.sync);
++        add("nvnhle", "anisotropy", saved.anisotropy, p.nvnhle.anisotropy);
++        add("nvnhle", "scene_resolution", saved.scene_resolution, p.nvnhle.scene_resolution);
++        add("nvnhle", "motion_blur", saved.motion_blur, p.nvnhle.motion_blur);
++        add("nvnhle", "frame_rate", saved.frame_rate, p.nvnhle.frame_rate);
 +        std::string error;
 +        if (!config_write(changes, &error)) {
 +            set_notice(p, error, true);
@@ -405,7 +1040,7 @@ index c5593e1..6bda051 100644
      host.apply(p.edit);
      p.dirty = false;
      set_notice(p, tr("设置已应用并保存", "Settings applied and saved"), false);
-@@ -313,6 +354,7 @@ void apply_now(UiHost& host, Page& p) {
+@@ -313,6 +364,7 @@ void apply_now(UiHost& host, Page& p) {
  void revert_to_saved(UiHost& host, Page& p) {
      stop_rebind(host, p);
      p.edit = host.settings();
@@ -413,7 +1048,7 @@ index c5593e1..6bda051 100644
      p.edit.fps = host.settings().fps;
      extras::set_picture_live(p.edit.extras.picture);
      refresh_out_text(p);
-@@ -323,6 +365,7 @@ void revert_to_saved(UiHost& host, Page& p) {
+@@ -323,6 +375,7 @@ void revert_to_saved(UiHost& host, Page& p) {
  void load_factory(UiHost& host, Page& p) {
      stop_rebind(host, p);
      p.edit = host.factory();
@@ -421,7 +1056,7 @@ index c5593e1..6bda051 100644
      p.edit.fps = host.settings().fps;
      extras::set_picture_live(p.edit.extras.picture);
      refresh_out_text(p);
-@@ -547,25 +590,26 @@ void pane_end(const LiveStatus& live) {
+@@ -547,25 +600,26 @@ void pane_end(const LiveStatus& live) {
      avail.y = std::max(px(120.0f), avail.y - g_pane.bottom_reserve);
      const float gap = px(22.0f);
      ImGui::GetWindowDrawList()->AddLine(ImVec2(p.x + gap * 0.5f, p.y + px(4.0f)),
@@ -453,7 +1088,7 @@ index c5593e1..6bda051 100644
              ImGui::TextWrapped("%s", g_pane.shown.title.c_str());
              ImGui::PopStyleColor();
              if (g_pane.shown.restart) {
-@@ -573,7 +617,7 @@ void pane_end(const LiveStatus& live) {
+@@ -573,7 +627,7 @@ void pane_end(const LiveStatus& live) {
                  ImGui::TextUnformatted(tr("● 需重启游戏后生效", "● Applies after restart"));
                  ImGui::PopStyleColor();
              } else if (g_pane.shown.live) {
@@ -462,7 +1097,7 @@ index c5593e1..6bda051 100644
                  ImGui::TextUnformatted(tr("● 修改后实时生效", "● Applies live"));
                  ImGui::PopStyleColor();
              }
-@@ -595,48 +639,53 @@ void pane_end(const LiveStatus& live) {
+@@ -595,48 +649,53 @@ void pane_end(const LiveStatus& live) {
          const float cw = ImGui::GetContentRegionAvail().x;
          const float ch = std::max(px(110.0f), ImGui::GetContentRegionAvail().y);
          ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -549,7 +1184,7 @@ index c5593e1..6bda051 100644
  
          ImGui::EndChild();
      }
-@@ -648,13 +697,13 @@ void pane_end(const LiveStatus& live) {
+@@ -648,13 +707,13 @@ void pane_end(const LiveStatus& live) {
  void card_group(const char* zh, const char* en) {
      ImGui::Spacing();
      const char* title = tr(zh, en);
@@ -565,7 +1200,7 @@ index c5593e1..6bda051 100644
      ImGui::Dummy(ImVec2(0.0f, px(2.0f)));
  }
  
-@@ -727,10 +776,10 @@ int draw_card_raw(const char* id, const char* label, const char* value, const ch
+@@ -727,10 +786,10 @@ int draw_card_raw(const char* id, const char* label, const char* value, const ch
      const float pad = px(15.0f);
      const bool hi = hov || foc;
  
@@ -579,7 +1214,7 @@ index c5593e1..6bda051 100644
      dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), bg, r);
      dl->AddRect(p, ImVec2(p.x + w, p.y + h), brd, r, 0, hi ? 1.8f : 1.0f);
  
-@@ -743,7 +792,7 @@ int draw_card_raw(const char* id, const char* label, const char* value, const ch
+@@ -743,7 +802,7 @@ int draw_card_raw(const char* id, const char* label, const char* value, const ch
          dl->AddRectFilled(ImVec2(bx0, by), ImVec2(bx1, by + px(2.5f)), IM_COL32(255, 255, 255, 28), px(2.0f));
          if (t > 0.001f)
              dl->AddRectFilled(ImVec2(bx0, by), ImVec2(bx0 + (bx1 - bx0) * t, by + px(2.5f)),
@@ -588,7 +1223,7 @@ index c5593e1..6bda051 100644
      }
  
      const float ty = p.y + ((restart || live) ? fs * 0.28f : (h - fs) * 0.5f);
-@@ -757,7 +806,7 @@ int draw_card_raw(const char* id, const char* label, const char* value, const ch
+@@ -757,7 +816,7 @@ int draw_card_raw(const char* id, const char* label, const char* value, const ch
          const float val_w = ImGui::CalcTextSize(value).x;
          const float rx = right - aw;
          const float lx = rx - agap - val_w - agap - aw;
@@ -597,7 +1232,7 @@ index c5593e1..6bda051 100644
          dl->AddTriangleFilled(ImVec2(lx, cy), ImVec2(lx + aw, cy - aw * 0.8f), ImVec2(lx + aw, cy + aw * 0.8f), ac);
          dl->AddTriangleFilled(ImVec2(rx + aw, cy), ImVec2(rx, cy - aw * 0.8f), ImVec2(rx, cy + aw * 0.8f), ac);
          if (clicked && !disabled) {
-@@ -770,7 +819,7 @@ int draw_card_raw(const char* id, const char* label, const char* value, const ch
+@@ -770,7 +829,7 @@ int draw_card_raw(const char* id, const char* label, const char* value, const ch
  
      if (value && value[0]) {
          const float vw = ImGui::CalcTextSize(value).x;
@@ -606,7 +1241,7 @@ index c5593e1..6bda051 100644
          dl->AddText(ImVec2(right - vw, ty), vc, value);
      }
  
-@@ -903,7 +952,7 @@ void tab_display(const LiveStatus& live, Page& p, float bottom_h) {
+@@ -903,7 +962,7 @@ void tab_display(const LiveStatus& live, Page& p, float bottom_h) {
      pane_begin("tab_display", bottom_h);
  
      card_group("窗口与输出", "Window & Output");
@@ -615,7 +1250,7 @@ index c5593e1..6bda051 100644
          // modes on the Graphics page are shares of it. Not the window: a 4K output in a smaller window is scaled down to it.
          static constexpr int kOutH[] = {1080, 1440, 2160};
          static constexpr const char* kOutZh[] = {"1920x1080 (1080p)", "2560x1440 (1440p)", "3840x2160 (4K)"};
-@@ -976,6 +1025,10 @@ void tab_display(const LiveStatus& live, Page& p, float bottom_h) {
+@@ -976,6 +1035,10 @@ void tab_display(const LiveStatus& live, Page& p, float bottom_h) {
          mark(p);
      }
  
@@ -626,7 +1261,7 @@ index c5593e1..6bda051 100644
      card_group("帧率与同步", "Frame Rate & Sync");
      if (!nvn::n2den::active() && card_toggle("vsync", "垂直同步 (VSync)", "VSync",
                      "开启（推荐）：使用 FIFO 呈现模式，消除画面撕裂并防止 AMD 显卡交换链竞态。关闭：使用 Immediate 模式以获得最低延迟。",
-@@ -1036,72 +1089,98 @@ void tab_display(const LiveStatus& live, Page& p, float bottom_h) {
+@@ -1036,72 +1099,112 @@ void tab_display(const LiveStatus& live, Page& p, float bottom_h) {
  }
  
  // ---- Tab 1: Graphics ----------------------------------------------------------------------------------------------------------------
@@ -741,6 +1376,9 @@ index c5593e1..6bda051 100644
 +    auto& options = p.nvnhle;
 +    const auto& presets = graphics_presets();
 +    card_group("画质与显示", "Image quality");
++    graphics_choice(p, "monado_frame_rate", "Frame rate",
++                    "60 FPS is the standard mode. Experimental 120 FPS targets a higher rate and still needs full playthrough testing.",
++                    options.frame_rate, {"60", "120"}, {"60 FPS", "120 FPS (experimental)"}, true);
 +    if (!presets.empty()) {
 +        std::vector<std::string> labels{"Custom"};
 +        int index = 0;
@@ -770,6 +1408,17 @@ index c5593e1..6bda051 100644
 +    card_toggle("monado_advanced", "高级画质", "Advanced graphics",
 +                "显示高级缩放与同步选项。", "Show resizing, screen refresh and DLSS model options.", &advanced);
 +    if (!advanced) return;
++    graphics_choice(p, "monado_aniso", "Anisotropic filtering",
++                    "Keeps textures seen at an angle clearer. Game default keeps the game's texture filtering.",
++                    options.anisotropy, {"Default", "Automatic", "X2", "X4", "X8", "X16"},
++                    {"Game default", "Automatic", "2x", "4x", "8x", "16x"}, true);
++    graphics_choice(p, "monado_scene_resolution", "Internal resolution",
++                    "Change the game's dynamic resolution policy. Individual render passes can still use other sizes.",
++                    options.scene_resolution, {"dynamic", "high", "full"},
++                    {"Game default", "Higher dynamic resolution", "Full resolution request"}, true);
++    graphics_choice(p, "monado_motion_blur", "Motion blur",
++                    "Turn off the game's camera and object motion blur.",
++                    options.motion_blur, {"game", "off"}, {"Game default", "Off"}, true);
 +    graphics_choice(p, "nh_vsync", "Screen refresh",
 +                    "Choose how completed frames are sent to the display.",
 +                    options.sync, {"mailbox", "fifo", "immediate"},
@@ -787,7 +1436,7 @@ index c5593e1..6bda051 100644
      }
  }
  
-@@ -1114,7 +1193,7 @@ void tab_graphics(const LiveStatus& live, Page& p, float bottom_h) {
+@@ -1114,7 +1217,7 @@ void tab_graphics(const LiveStatus& live, Page& p, float bottom_h) {
  
      pane_begin("tab_graphics", bottom_h);
      if (nvn::n2den::active()) {
@@ -796,7 +1445,7 @@ index c5593e1..6bda051 100644
          pane_end(live);
          return;
      }
-@@ -1157,7 +1236,7 @@ void tab_graphics(const LiveStatus& live, Page& p, float bottom_h) {
+@@ -1157,7 +1260,7 @@ void tab_graphics(const LiveStatus& live, Page& p, float bottom_h) {
          }
          // A hint, not a gate: native 4K plus the capture's copies is what runs out of video memory first on small cards.
          if (g3d.res_preset == 0 && render_output_height() >= 2160 && nvn::mirror_device_vram() < (10ull << 30)) {
@@ -805,7 +1454,7 @@ index c5593e1..6bda051 100644
              ImGui::TextWrapped("%s", tr("注意：这台显卡的显存不到 10 GB，4K 会与 mirror capture 的拷贝（约 2–3.5 GiB）叠加，"
                                          "附加内容场景最容易撑不住；较低的档位更稳。",
                                          "This card has under 10 GB of video memory: a 4K scene stacks with the mirror capture's copies "
-@@ -1168,7 +1247,7 @@ void tab_graphics(const LiveStatus& live, Page& p, float bottom_h) {
+@@ -1168,7 +1271,7 @@ void tab_graphics(const LiveStatus& live, Page& p, float bottom_h) {
              // DLSS runs through Streamline, which has to be loaded before the Vulkan device: switching to it live works only when the
              // game started with it (or with auto and the DLLs there); otherwise the choice is saved and applies at the next start.
              if (!extras::temporal_dlss_started()) {
@@ -814,7 +1463,7 @@ index c5593e1..6bda051 100644
                  ImGui::TextWrapped("%s", extras::temporal_dlss_available()
                                               ? tr("DLSS 需要在启动时加载：已保存，重启游戏后生效。", "DLSS loads at start-up: saved, it applies after a restart.")
                                               : tr("找不到 DLSS 文件：可在启动器的「设置 → 超分」中从 NVIDIA 下载。", "The DLSS files are missing: the launcher downloads them from NVIDIA (Settings, under Upscaler)."));
-@@ -1470,7 +1549,38 @@ void tab_controls(UiHost& host, const LiveStatus& live, Page& p, float bottom_h)
+@@ -1470,7 +1573,37 @@ void tab_controls(UiHost& host, const LiveStatus& live, Page& p, float bottom_h)
  
      pane_begin("tab_controls", bottom_h);
  
@@ -828,7 +1477,7 @@ index c5593e1..6bda051 100644
 +    };
 +    int prompt_style = static_cast<int>(p.edit.prompts.style);
 +    if (card_choice("monado_button_style", "按钮提示", "Button prompts",
-+                    "自动选择最后使用的输入设备。", "Automatic follows the last keyboard or controller activity in this guide.",
++                    "按键指南即时更新，游戏图标将在下次启动时更新。", "The guide updates immediately. Game icons update on the next launch.",
 +                    &prompt_style, styles, styles, kPromptStyleCount))
 +        { p.edit.prompts.style = static_cast<PromptStyle>(prompt_style); mark(p); }
 +    const PromptStyle show = effective();
@@ -847,14 +1496,67 @@ index c5593e1..6bda051 100644
 +    const std::string cancel = binding_name(Btn::B, "B");
 +    ImGui::TextColored(kBlue, "%s", styles[static_cast<int>(show)]);
 +    ImGui::Text("%s [%s]    %s [%s]", tr("确认", "Confirm"), confirm.c_str(), tr("返回", "Back"), cancel.c_str());
-+    if (nvn::n2den::active())
-+        ImGui::TextDisabled("%s", tr("游戏使用原版 Switch 图标。", "Game artwork uses the original Switch icons."));
++    ImGui::TextDisabled("%s", tr("游戏图标将在下次启动时更新。", "Game artwork updates on the next launch."));
 +
 +    card_group("手柄参数设置 (应用后实时生效)", "Controller tuning");
      if (card_toggle("abxy_lbl", "按键按标识映射 (Xbox A = Switch A)", "Buttons by label (A=A)",
                      "开启：Xbox 手柄下键 A 对应 Switch A（确认）、右键 B 对应取消。关闭：按任天堂物理位置，右键对应 A（确认）、下键对应 B（取消）。",
                      "On: Xbox bottom A acts as Switch A. Off: Nintendo positional layout (east button = Switch A).",
-@@ -1764,20 +1874,20 @@ void draw_category_tabs(Page& p) {
+@@ -1729,6 +1862,42 @@ void tab_overlay(UiHost& host, const LiveStatus& live, Page& p, float bottom_h)
+     pane_end(live);
+ }
+ 
++void tab_cheats(const LiveStatus& live, Page& p, float bottom_h) {
++    pane_begin("tab_cheats", bottom_h);
++    if (cheats::high_jump_available()) {
++        card_group("内置作弊", "Built-in");
++        bool high_jump = cheats::high_jump_enabled();
++        if (card_toggle("monado_high_jump", "高跳", "High jump",
++                        "提高普通跳跃的高度。切换后即时生效。",
++                        "Increases normal jump height. Applies immediately and is saved for the next session.",
++                        &high_jump, false, true) && !cheats::set_high_jump(high_jump)) {
++            p.notice = tr("无法保存作弊设置。", "Could not save the cheat setting.");
++            p.notice_warn = true;
++        }
++    }
++    const auto entries = cheats::options();
++    if (entries.empty())
++        ImGui::TextWrapped("%s", tr("在启动器中导入与此游戏版本匹配的即时作弊码。",
++                                    "Import a runtime cheat for this game build in the launcher, then start with that profile."));
++    std::string package;
++    for (const auto& cheat : entries) {
++        if (package != cheat.package) {
++            package = cheat.package;
++            card_group(package.c_str(), package.c_str());
++        }
++        const auto id = cheat.package + "/" + cheat.title;
++        bool enabled = cheat.enabled;
++        if (card_toggle(id.c_str(), cheat.title.c_str(), cheat.title.c_str(),
++                        "切换后立即应用，并保存到当前配置。",
++                        "Applies immediately and is saved to this profile. Turning it off stops future writes.",
++                        &enabled, false, true) && !cheats::set_enabled(cheat.package, cheat.title, enabled)) {
++            p.notice = tr("无法保存作弊设置。", "Could not save the cheat setting.");
++            p.notice_warn = true;
++        }
++    }
++    pane_end(live);
++}
++
+ // ---- Tab bar helper -----------------------------------------------------------------------------------------------------------------
+ void draw_category_tabs(Page& p) {
+     struct TabDef {
+@@ -1741,8 +1910,9 @@ void draw_category_tabs(Page& p) {
+         {"音频", "Audio"},
+         {"控制", "Controls"},
+         {"界面与快捷键", "Overlay"},
++        {"作弊", "Cheats"},
+     };
+-    constexpr int kTabCount = static_cast<int>(sizeof kTabs / sizeof kTabs[0]);
++    const int kTabCount = nvn::n2den::active() ? 6 : 5;
+ 
+     const float total_w = ImGui::GetContentRegionAvail().x;
+     const float gap = px(8.0f);
+@@ -1764,20 +1934,20 @@ void draw_category_tabs(Page& p) {
              g_pane.shown.valid = false;
              g_pane.focus_first = true;
          }
@@ -881,7 +1583,7 @@ index c5593e1..6bda051 100644
      }
  
      // L1 / R1 gamepad shoulder buttons switch tabs cleanly
-@@ -1804,6 +1914,8 @@ void draw_settings_page(UiHost& host) {
+@@ -1804,6 +1974,8 @@ void draw_settings_page(UiHost& host) {
      last_frame = frame;
      if (!p.loaded) {
          p.edit = host.settings();
@@ -890,7 +1592,15 @@ index c5593e1..6bda051 100644
          p.edit.fps = host.settings().fps;
          g_zh = (p.edit.fps.menu_lang != "en");
          refresh_out_text(p);
-@@ -1830,8 +1942,8 @@ void draw_settings_page(UiHost& host) {
+@@ -1821,6 +1993,7 @@ void draw_settings_page(UiHost& host) {
+         case 1: tab_graphics(live, p, bottom_h); break;
+         case 2: tab_audio(live, p, bottom_h); break;
+         case 3: tab_controls(host, live, p, bottom_h); break;
++        case 5: tab_cheats(live, p, bottom_h); break;
+         default: tab_overlay(host, live, p, bottom_h); break;
+     }
+ 
+@@ -1830,8 +2003,8 @@ void draw_settings_page(UiHost& host) {
  
      const bool was_dirty = p.dirty;
      if (was_dirty) {
@@ -901,7 +1611,7 @@ index c5593e1..6bda051 100644
      }
      if (ImGui::Button(tr("应用并保存", "Apply & Save"), ImVec2(px(138.0f), px(34.0f))) ||
          (!host.capturing() && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup) && ImGui::IsKeyPressed(ImGuiKey_GamepadR2, false)))
-@@ -1862,16 +1974,16 @@ void draw_settings_page(UiHost& host) {
+@@ -1862,16 +2035,16 @@ void draw_settings_page(UiHost& host) {
      ImGui::SameLine(0.0f, px(16.0f));
      if (host.capturing()) {
          ImGui::AlignTextToFramePadding();
@@ -921,7 +1631,7 @@ index c5593e1..6bda051 100644
      }
  }
  
-@@ -1908,7 +2020,7 @@ void draw_settings_menu(UiHost& host, gfx::Overlay& ov) {
+@@ -1908,7 +2081,7 @@ void draw_settings_menu(UiHost& host, gfx::Overlay& ov) {
  
      const ImVec2 disp = ImGui::GetIO().DisplaySize;
      if (extras::hdr_pattern().kind == extras::HdrPattern::None)   // a test pattern is shown undimmed
@@ -930,7 +1640,7 @@ index c5593e1..6bda051 100644
  
      const float em = ImGui::GetFontSize();
      const float w = std::min(disp.x - 2.5f * em, std::max(54.0f * em, disp.x * 0.74f));
-@@ -1919,11 +2031,19 @@ void draw_settings_menu(UiHost& host, gfx::Overlay& ov) {
+@@ -1919,11 +2092,19 @@ void draw_settings_menu(UiHost& host, gfx::Overlay& ov) {
  
      constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse |
                                          ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove;
@@ -952,7 +1662,7 @@ index c5593e1..6bda051 100644
          ImGui::PopStyleColor();
  
          const float close_w = px(92.0f);
-@@ -1981,10 +2101,12 @@ void draw_settings_menu(UiHost& host, gfx::Overlay& ov) {
+@@ -1981,10 +2162,12 @@ void draw_settings_menu(UiHost& host, gfx::Overlay& ov) {
              ImGui::NavMoveRequestCancel();
          }
  
@@ -989,6 +1699,147 @@ index 7236eb4..8a31b6d 100644
              if (n != s.names[i]) changed = true;
              any |= !n.empty();
              s.names[i] = std::move(n);
+diff --git a/third_party/fefw-recomp/runtime/src/services/fs_romfs.cpp b/third_party/fefw-recomp/runtime/src/services/fs_romfs.cpp
+index 967787d..e3712fd 100644
+--- a/third_party/fefw-recomp/runtime/src/services/fs_romfs.cpp
++++ b/third_party/fefw-recomp/runtime/src/services/fs_romfs.cpp
+@@ -13,6 +13,7 @@
+ #include <array>
+ #include <atomic>
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <filesystem>
+ #include <fstream>
+@@ -394,13 +395,24 @@ ModsResult apply_mods(Node& root, const std::filesystem::path& host_abs) {
+     ModsResult out;
+     // Every RomFS image is built here, the add-on packs included. A mod lays files over the *game's* romfs; overlaying
+     // a pack's image as well would put the same file in seven storages and report it as 'added' six times.
+-    {
+-        std::error_code e;
+-        const std::filesystem::path want = std::filesystem::absolute(
+-            std::filesystem::path(config_get_str("fs", "romfs", "game/romfs")), e);
+-        if (e || !std::filesystem::exists(want, e)) return {};
+-        if (!std::filesystem::equivalent(want, host_abs, e) || e) return {};
++    std::error_code volume_error;
++    std::wstring base_path;
++    const bool base = to_wide(config_get_str("fs", "romfs", "game/romfs"), base_path) &&
++        std::filesystem::equivalent(host_abs, std::filesystem::path(base_path), volume_error);
++    const bool upgrade = !base && host_abs.filename() == L"romfs" &&
++        _wcsicmp(host_abs.parent_path().filename().c_str(), L"0100ff500e34b001") == 0;
++    if (!base && !upgrade) return {};
++    // The launcher prepares these separately for the base and the Switch 2
++    // upgrade. User mods overlay the base layer with their normal priority.
++    const wchar_t* key = base ? L"NXRT_MONADO_BASE_OVERRIDES" : L"NXRT_MONADO_UPGRADE_OVERRIDES";
++    if (const wchar_t* override_path = _wgetenv(key); override_path && *override_path) {
++        ModStats st;
++        st.name = "Monado Next game files";
++        overlay_dir(root, std::filesystem::path(override_path), st);
++        NXLOG_I("mods", "Monado Next %s overrides: %u replaced, %u added", base ? "base" : "Switch 2",
++                st.replaced, st.added);
+     }
++    if (!base) return {};
+     const std::string dir_s = config_get_str("fs", "mods", "mods");
+     if (dir_s.empty()) return {};
+     const std::filesystem::path dir(dir_s);
+@@ -906,6 +918,9 @@ struct RomfsImage::Impl {
+         }
+         const std::string& path = l.files[idx].path;
+         NXLOG_D("fs", "romfs: first read of %s", path.c_str());
++        if (path == "/monolib/shader/lib_nx.ini" &&
++            l.files[idx].host.find(L"\\game-overrides\\") != std::wstring::npos)
++            NXLOG_I("fs", "loaded Monado Next game graphics settings");
+         diag_note_file("rom", path.c_str());
+     }
+     mutable std::vector<OpenSlot> cache;    // at most kOpenFiles entries
+diff --git a/third_party/fefw-recomp/runtime/tests/test_cheats.cpp b/third_party/fefw-recomp/runtime/tests/test_cheats.cpp
+index d3974f4..5699cc8 100644
+--- a/third_party/fefw-recomp/runtime/tests/test_cheats.cpp
++++ b/third_party/fefw-recomp/runtime/tests/test_cheats.cpp
+@@ -10,8 +10,11 @@
+ #include <fstream>
+ #include <vector>
+ 
++#include "nxrt/abi.h"
+ #include "nxrt/cheats.h"
++#include "nxrt/config.h"
+ #include "nxrt/input_source.h"
++#include "nxrt/memory.h"
+ #include "test_framework.h"
+ 
+ NXTEST_GROUP(cheats)
+@@ -180,3 +183,71 @@ NXTEST(cheats_load_filters_code_patches_and_pending_rebuild) {
+     CHECK_EQ(heap_mem.read<uint32_t>(0x20), 0x777u);
+     nxrt::cheats::clear();
+ }
++
++NXTEST(cheats_live_profile_requires_guest_mapping) {
++    TempDir tmp("monado-next-live-cheat-test");
++    const auto directory = tmp.root / "Pack" / "cheats";
++    std::filesystem::create_directories(directory);
++    std::ofstream(directory / "BB7B2F62784F5FAA.txt") <<
++        "[Guest data]\n04000000 00000120 00001234\n"
++        "[Code patch]\n04000000 00000010 D503201F\n"
++        "[Unsupported]\nA4000000 00000000\n";
++
++    MemArena main_mem(0x4000);
++    REQUIRE(main_mem.base != nullptr);
++    nxrt::cheats::register_main_nso("bb7b2f62784f5faa" + std::string(48, '0'), 0x100);
++    _putenv_s("NXRT_FS_MODS", tmp.root.string().c_str());
++    nxrt::cheats::init_from_config(main_mem.addr());
++    const auto opts = nxrt::cheats::options();
++    CHECK_EQ(opts.size(), 1u);
++    CHECK(nxrt::cheats::set_enabled("Pack", "Guest data", true));
++    nxrt::cheats::tick_with_buttons(0);
++    CHECK_EQ(main_mem.read<uint32_t>(0x120), 0u);
++    nxrt::mem::vm_set(main_mem.addr(), main_mem.size, nxrt::mem::kMemCodeData, 3);
++    nxrt::cheats::tick_with_buttons(0);
++    CHECK_EQ(main_mem.read<uint32_t>(0x120), 0x1234u);
++
++    nxrt::cheats::init_from_config(main_mem.addr());
++    const auto reloaded = nxrt::cheats::options();
++    CHECK_EQ(reloaded.size(), 1u);
++    if (!reloaded.empty()) CHECK(reloaded[0].enabled);
++    CHECK(nxrt::cheats::set_enabled("Pack", "Guest data", false));
++    main_mem.write<uint32_t>(0x120, 0);
++    nxrt::cheats::tick_with_buttons(0);
++    CHECK_EQ(main_mem.read<uint32_t>(0x120), 0u);
++    nxrt::mem::vm_set(main_mem.addr(), main_mem.size, nxrt::mem::kMemFree, 0);
++    nxrt::cheats::clear();
++    _putenv_s("NXRT_FS_MODS", "");
++}
++
++NXTEST(cheats_high_jump_checks_the_native_site_and_is_reversible) {
++    constexpr uint64_t site = nxrt::mem::kMainBase + 0x492500;
++    constexpr uint64_t region = site & ~0xffffull;
++    constexpr uint32_t original[] = {
++        0xaa1303e0, 0x9400002c, 0xbd001e80, 0x1e2e1000,
++        0xaa1403e0, 0x97fed9e8, 0xaa1403e0, 0x97fed4ee};
++    REQUIRE(nxrt::mem::reserve_fixed(region, 0x10000, "test jump site"));
++    REQUIRE(nxrt::mem::commit(region, 0x10000));
++    std::memcpy(reinterpret_cast<void*>(site - 20), original, sizeof original);
++    TempDir tmp("monado-next-jump-test");
++    const auto config = tmp.root / "nxrt.ini";
++    std::ofstream(config) << "[monado]\nbuilt_in_sites=1\n";
++    REQUIRE(nxrt::config_load_file(config.string().c_str()));
++    nxrt::cheats::register_main_nso("bb7b2f62784f5faa1282aa5f5c61ef168763dcd7000000000000000000000000", 0x9d2cc0);
++    nxrt::cheats::init_from_config();
++    CHECK(nxrt::cheats::high_jump_available());
++    ::Ctx c{};
++    c.v[0].f[0] = 1.0f;
++    nx_site_inline(&c, site);
++    CHECK_EQ(c.v[0].f[0], 1.0f);
++    CHECK(nxrt::cheats::set_high_jump(true));
++    nx_site_inline(&c, site);
++    CHECK_EQ(c.v[0].f[0], 2.0f);
++    CHECK(nxrt::cheats::set_high_jump(false));
++    c.v[0].f[0] = 1.0f;
++    nx_site_inline(&c, site);
++    CHECK_EQ(c.v[0].f[0], 1.0f);
++    nxrt::cheats::clear();
++    nxrt::config_clear();
++    nxrt::mem::release_fixed(region);
++}
 diff --git a/xc2/src/xc2_boot.cpp b/xc2/src/xc2_boot.cpp
 index 931ca68..8fb6cde 100644
 --- a/xc2/src/xc2_boot.cpp
