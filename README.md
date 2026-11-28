@@ -33,7 +33,8 @@ You'll need .NET Framework 4.8 and a Vulkan-capable graphics driver. If you alre
 The local build has reached the opening battle. The next milestones focus on making it easier to install, play, and troubleshoot across more PCs.
 
 - **Playthrough and save verification.** Test the main story and *Future Connected*, including quitting, reloading, and restoring saves.
-- **Smoother PC play.** Check animation, combat, and cutscene timing at 120 FPS, improve prompt switching, and test more physical controllers and AMD, Intel, and NVIDIA graphics hardware.
+- **Higher frame rates.** Work toward a stable 120 FPS option, then explore higher caps and an uncapped mode. Each mode needs to preserve game speed, animation timing, and audio sync through combat, loading screens, and cutscenes.
+- **More hardware testing.** Improve prompt switching and test more physical controllers and AMD, Intel, and NVIDIA graphics hardware.
 - **Easier troubleshooting.** Add a graphics reset option for the next launch and a shareable diagnostic report.
 - **RecompLauncher catalogue support.** The ZIP already includes setup, launch, and settings integration. The next step is verifying a clean install and update through the client as a separate Monado Next entry.
 
