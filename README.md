@@ -46,8 +46,6 @@ The local build has reached the opening battle. The next milestones focus on mak
 - [Changelog](CHANGELOG.md) tracks Monado Next changes.
 - [Release workflow](docs/RELEASING.md) documents version bumps, runtime source and draft uploads.
 
-The project builds on Duck912's Windows recompilation and the n2den NVN-HLE runtime. [Upstream source](https://github.com/Duck912/xcde-ns2-recomp)
-
 <details>
 <summary>Run a standalone NUP check</summary>
 
@@ -64,3 +62,15 @@ The preflight checks the table of contents and selected payload hashes, the reta
 </details>
 
 Monado Next is distributed under [GPL-3.0-or-later](LICENSE). Extracted game data, saves, generated game code, translated shaders and locally linked game binaries stay on the player's PC. Monado Next is an independent fan project.
+
+## Thanks and credits
+
+- **Duck912 and contributors** for the *Xenoblade Chronicles: Definitive Edition – Switch 2 Edition* Windows recompilation and setup engine that Monado Next builds on. [XCDE Switch 2 recompilation](https://github.com/Duck912/xcde-ns2-recomp)
+- **weile10000 and the XC2 Switch 2 recompilation team** for the Windows and Vulkan foundation behind Duck912’s port. Thanks also to **Goldoire and the fefw-recomp contributors** for the runtime inherited through the XC2 project. [XC2 Switch 2 recompilation](https://github.com/weile10000/xc2-ns2-recomp) · [fefw-recomp runtime history](https://github.com/Duck912/xcde-ns2-recomp/blob/27403b72675140b34f3cfb677200f8852ee01529/third_party/fefw-recomp/UPSTREAM.md)
+- **drakolordx7 and nxrecomp contributors** for the tool that translates the game code for the Windows build, and **the n2den contributors** for the Vulkan renderer. [nxrecomp](https://github.com/drakolordx7/nxrecomp) · [n2den renderer source release](https://github.com/Duck912/xcde-ns2-recomp/releases/tag/v0.1.0)
+- **a55uka** for publishing the NUP format specification used by the launcher’s game-file checks, and **seedds and nxnative contributors** for Switch 2 research and audio work carried into the upstream runtime. [NUP v1 specification](https://github.com/a55uka/nup/blob/a4840f06c94ddeb414eea5b33c9704ffe995f11c/SPEC.md) · [nxnative](https://github.com/seedds/nxnative)
+- **vinitaison and Ivanprestef2** for Monado and Monado-Reborn, which were reference projects for launcher integration and save handling. [Monado](https://github.com/vinitaison/Monado) · [Monado-Reborn](https://github.com/Ivanprestef2/Monado-Reborn)
+- **elripalda and the RecompLauncher contributors** for the manifest format and developer guide used to connect setup, settings, and play. [RecompLauncher developer guide](https://github.com/elripalda/RecompLauncher/blob/main/docs/DEVELOPERS.md)
+- **Monolith Soft and Nintendo** for the original game, and everyone who tested early builds and reported issues.
+
+The release ZIP carries third-party notices for its runtime. See the upstream notices and project notes for the libraries, tools, and other references behind the build. [Upstream third-party notices](https://github.com/Duck912/xcde-ns2-recomp/blob/27403b72675140b34f3cfb677200f8852ee01529/THIRD_PARTY_NOTICES.md) · [Foundation review](docs/FOUNDATIONS.md) · [Runtime source and build guide](docs/RELEASING.md#rebuild-the-runtime)
