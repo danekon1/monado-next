@@ -645,7 +645,7 @@ namespace MonadoNext
                     ? "Let the game choose when to upscale. It can use NVIDIA DLSS on this installation."
                     : "Let the game choose when to upscale. It uses FSR 1 when NVIDIA DLSS is unavailable."),
                 Choice("dlss", "NVIDIA DLSS Super Resolution", hasDlss
-                    ? "Uses information from past frames to keep fine details clearer in motion. Requires a GeForce RTX GPU."
+                    ? "Reconstructs detail from past frames. Uses faster scaling for the game's second upscale."
                     : "Requires a GeForce RTX GPU and the optional NVIDIA DLSS download under Installation."),
                 Choice("fsr1", "AMD FSR 1", "Upscales each frame on its own and works across GPU brands. Fine details can shimmer in motion."),
                 Choice("off", "Basic scaling", "Resizes the image without DLSS or FSR sharpening. It can look softer at low internal resolutions."));
@@ -662,6 +662,9 @@ namespace MonadoNext
             var motionBlur = GraphicsRow(details, "Motion blur", ini.Get("nvnhle", "motion_blur", "game"),
                 Choice("game", "Game default", "Keep the game's usual motion blur."),
                 Choice("off", "Off", "Disable the game's camera and object motion blur."));
+            var effects = GraphicsRow(details, "Effects detail", ini.Get("nvnhle", "effects_quality", "game"),
+                Choice("game", "Game default", "Keep the game's shadow and reflection effects."),
+                Choice("reduced", "Reduced effects", "Use a lighter shadow mask and turn off screen-space reflections to help busy scenes."));
             var anisotropy = GraphicsRow(details, "Anisotropic filtering", ini.Get("nvnhle", "anisotropy", "X16"),
                 Choice("Default", "Game default", "Keep the game's own texture filtering."),
                 Choice("Automatic", "Automatic", "Let the renderer choose the texture filtering boost."),
@@ -720,7 +723,7 @@ namespace MonadoNext
             upscaler.SelectionChanged += (sender, e) => refreshModel();
             refreshModel();
             bool edited = false;
-            foreach (var box in new[] { resolution, window, upscaler, sceneResolution, motionBlur, anisotropy, sync, scale, model })
+            foreach (var box in new[] { resolution, window, upscaler, sceneResolution, motionBlur, effects, anisotropy, sync, scale, model })
                 box.SelectionChanged += (sender, e) => edited = true;
             refreshSharedSettings = () => { if (!edited && !version.Equals(readVersion())) ShowPage(1); };
             panel.Children.Add(Buttons(Action("Save graphics settings", () => {
@@ -736,6 +739,7 @@ namespace MonadoNext
                 config.Set("am", "resolution", resolution.SelectedIndex == 0 ? null : (string)resolution.SelectedValue);
                 config.Set("nvnhle", "scene_resolution", (string)sceneResolution.SelectedValue);
                 config.Set("nvnhle", "motion_blur", (string)motionBlur.SelectedValue);
+                config.Set("nvnhle", "effects_quality", (string)effects.SelectedValue);
                 config.Set("nvnhle", "anisotropy", (string)anisotropy.SelectedValue);
                 config.Set("nvnhle", "vsync", (string)sync.SelectedValue);
                 config.Set("nvnhle", "window_filter", (string)scale.SelectedValue);
@@ -877,6 +881,14 @@ namespace MonadoNext
         {
             Header("Mods & cheats", "Profiles apply at startup. Vanilla starts with original game content.");
             if (!RequireInstall()) return;
+            if (runtime.HasCurrentGameHooks)
+                Card("Built-in cheats", "Press F1 in the game and open Cheats. Options start off and are saved for this installation.");
+            else {
+                var native = Card("Built-in cheats", "Rebuild your existing installation to add the new cheats to F1.");
+                native.Children.Add(Buttons(File.Exists(runtime.Options.Dump)
+                    ? AsyncAction("Rebuild game", () => { EnsureStopped(); return Build(false); })
+                    : Action("Open game setup", () => ShowPage(0))));
+            }
             var profile = Card("Mod profile");
             var names = new[] { "Vanilla" }.Concat(LocalFiles.Folders(runtime.DataPath("profiles")).Where(LocalFiles.ValidName)).ToArray();
             if (!names.Contains(runtime.Options.Profile)) runtime.Options.Profile = "Vanilla";

@@ -107,6 +107,19 @@
       "defaults": { "nvnhle/motion_blur": "game" }
     },
     {
+      "id": "effects_quality",
+      "label": "Effects detail",
+      "group": "Graphics",
+      "in": "graphics",
+      "advanced": true,
+      "help": "Reduced effects uses a lighter shadow mask and turns off screen-space reflections.",
+      "choices": [
+        { "label": "Game default", "set": { "nvnhle/effects_quality": "game" } },
+        { "label": "Reduced effects", "set": { "nvnhle/effects_quality": "reduced" } }
+      ],
+      "defaults": { "nvnhle/effects_quality": "game" }
+    },
+    {
       "id": "prompts",
       "label": "Button prompts",
       "group": "Controls",

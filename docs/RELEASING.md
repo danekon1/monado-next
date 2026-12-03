@@ -22,7 +22,18 @@
 
 The matching runtime source comprises [Duck912's pinned source tree](https://github.com/Duck912/xcde-ns2-recomp/tree/27403b72675140b34f3cfb677200f8852ee01529), this repository's [interface runtime patch](../patches/interface-runtime.patch), and the [n2den source archive](https://github.com/Duck912/xcde-ns2-recomp/releases/tag/v0.1.0) from the same upstream release. The n2den distribution identifies source commit `5afc024b6f1dc1f4e78734988c5adfb591f0948a`. Its source archive contains `src/nvnhle/make_dist.sh` and the code for the static dependencies.
 
-Clone the pinned upstream tree into `.local/runtime-interface-src`, apply the interface patch, and place the release's n2den development bundle under `.local/renderer-dist` with its `include`, `lib` and license files. Run `./tools/Get-Baseline.ps1` to stage the recompiler headers. The runtime uses static libvpx 1.16.0, libvorbis 1.3.7, and libogg 1.3.6, staged with the vcpkg `x64-windows-static` triplet for v0.1.0. See the pinned upstream tree for other build dependencies and notices.
+Clone the pinned upstream tree into `.local/runtime-interface-src` and apply the interface patch. Preserve the upstream n2den distribution's source and license notices in `.local/renderer-dist`. Extract the pinned n2den source archive and apply [the renderer patch](../patches/n2den-xcde-upscale.patch). Build the patched library with CMake, Ninja, `clang-cl`, `llvm-lib` and [Khronos glslang](https://github.com/KhronosGroup/glslang/releases/tag/16.6.0) from a Visual Studio x64 developer PowerShell.
+
+```powershell
+$renderer = 'D:/Builds/n2den-nvnhle-src-0.1.0'
+$glslang = 'D:/Builds/glslang/bin/glslang.exe'
+$rendererPatch = (Resolve-Path './patches/n2den-xcde-upscale.patch').ProviderPath
+git -C $renderer apply --no-index $rendererPatch
+./tools/Build-NvnRenderer.ps1 -SourceDirectory $renderer -BuildDirectory 'D:/Builds/n2den-build' `
+    -BundleDirectory '.local/renderer-dist' -GlslangValidator $glslang
+```
+
+Run `./tools/Get-Baseline.ps1` to stage the recompiler headers. The pinned runtime source also supports static libvpx 1.16.0, libvorbis 1.3.7 and libogg 1.3.6, staged with the vcpkg `x64-windows-static` triplet. See the upstream tree for other build dependencies and notices.
 
 Run from a Visual Studio x64 developer PowerShell with CMake, Ninja and `clang-cl` on the path. Set `$codecs` to the directory containing the static codec `include` and `lib` folders.
 

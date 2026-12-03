@@ -41,6 +41,23 @@ foreach ($line in [System.IO.File]::ReadLines($setupEnvironment)) {
 }
 $environment['NXRT_FS_SAVE_DIR'] = Join-Path $runDirectory 'save'
 $environment['NXRT_INI'] = Join-Path $runDirectory 'nxrt.ini'
+$section = ''
+$reducedEffects = $false
+if (Test-Path -LiteralPath $environment['NXRT_INI'] -PathType Leaf) {
+    foreach ($line in [IO.File]::ReadLines($environment['NXRT_INI'])) {
+        if ($line -match '^\s*\[([^\]]+)\]') {
+            $section = $Matches[1].Trim()
+        } elseif ($section -eq 'nvnhle' -and $line -match '^\s*effects_quality\s*=\s*([^;#]*)') {
+            $reducedEffects = $Matches[1].Trim() -eq 'reduced'
+        }
+    }
+}
+if ($reducedEffects) {
+    # The renderer reads these options when the DLL loads.
+    foreach ($setting in 'EDEN_NX2_TRY_STAGE_SPAN','EDEN_NX2_TRY_BARRIER_MERGE') {
+        if (!$environment.ContainsKey($setting)) { $environment[$setting] = '1' }
+    }
+}
 $root = Split-Path -Parent $PSScriptRoot
 $environment['MONADO_NEXT_GRAPHICS_PRESETS'] = Join-Path $root 'config/graphics-presets.tsv'
 $environment['NXRT_MONADO_BASE_OVERRIDES'] = ''
@@ -48,11 +65,31 @@ $environment['NXRT_MONADO_UPGRADE_OVERRIDES'] = ''
 $environment['NXRT_MONADO_BUILT_IN_SITES'] = '0'
 $sitesMarker = Join-Path $runDirectory 'monado-data/sites-exe.sha256'
 $sites = Join-Path $root 'config/sites-main.txt'
-if ((Test-Path -LiteralPath $sitesMarker -PathType Leaf) -and
-    (Test-Path -LiteralPath $sites -PathType Leaf) -and
-    ((Get-Content -LiteralPath $sitesMarker -Raw).Trim() -eq "$((Get-FileHash -LiteralPath $sites -Algorithm SHA256).Hash) $((Get-FileHash -LiteralPath $game -Algorithm SHA256).Hash)")) {
-    & "$PSScriptRoot/Sync-MonadoRuntime.ps1" -InstallDirectory $runDirectory
-    $environment['NXRT_MONADO_BUILT_IN_SITES'] = '1'
+if ((Test-Path -LiteralPath $sitesMarker -PathType Leaf) -and (Test-Path -LiteralPath $sites -PathType Leaf)) {
+    $marker = (Get-Content -LiteralPath $sitesMarker -Raw).Trim()
+    $exeHash = (Get-FileHash -LiteralPath $game -Algorithm SHA256).Hash
+    $siteHash = (Get-FileHash -LiteralPath $sites -Algorithm SHA256).Hash
+    $previousSiteHash = '32AA59713458A3369E45D2905552BCBC9E822F013854D9617B6FB6307C00F0B1'
+    $firstCheatSiteHash = 'EF5636A00A2FAF7C3460867EF735C1E35E23614CDCBA420B568FC25EFADBADFC'
+    $battleCheatSiteHash = '2907B8A87F122A3E4DF8B2CD145E120A25E0D793085A12358C29902CB2B4926C'
+    $landingCheatSiteHash = '721F0E7AEFB7B2D100B21D5D8D9342FED356E6375A57AACE2ECD4237FB7DD8C0'
+    $affinityCheatSiteHash = 'EA193F2BEFABFC2A9ECF05C78301163F5AB613FCEEAFC50FF1F67269E0526674'
+    if ($marker -eq "$siteHash $exeHash") {
+        $environment['NXRT_MONADO_BUILT_IN_SITES'] = '6'
+    } elseif ($marker -eq "$affinityCheatSiteHash $exeHash") {
+        $environment['NXRT_MONADO_BUILT_IN_SITES'] = '5'
+    } elseif ($marker -eq "$landingCheatSiteHash $exeHash") {
+        $environment['NXRT_MONADO_BUILT_IN_SITES'] = '4'
+    } elseif ($marker -eq "$battleCheatSiteHash $exeHash") {
+        $environment['NXRT_MONADO_BUILT_IN_SITES'] = '3'
+    } elseif ($marker -eq "$firstCheatSiteHash $exeHash") {
+        $environment['NXRT_MONADO_BUILT_IN_SITES'] = '2'
+    } elseif ($marker -eq "$previousSiteHash $exeHash") {
+        $environment['NXRT_MONADO_BUILT_IN_SITES'] = '1'
+    }
+    if ($environment['NXRT_MONADO_BUILT_IN_SITES'] -ne '0') {
+        & "$PSScriptRoot/Sync-MonadoRuntime.ps1" -InstallDirectory $runDirectory
+    }
 }
 $environment['NXRT_MONADO_PROMPT_DEVICE'] = Join-Path $runDirectory 'monado-data/prompt-device.txt'
 $null = New-Item -ItemType Directory -Path (Split-Path -Parent $environment['NXRT_MONADO_PROMPT_DEVICE']) -Force

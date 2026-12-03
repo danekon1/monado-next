@@ -69,9 +69,9 @@ For an RTX setup with DLSS Super Resolution, run the same setup command without 
 - `tools/Package-Launcher.ps1 -RuntimeDll <path>` builds the local ZIP with the matching runtime. The local setup keeps a copy of the original release DLL as `xc2_rt.upstream-v0.1.0.dll`.
 - The normal shortcut opened the refreshed launcher, and the updated `xcde-200` installation reached its title screen with DLSS active and showed the refreshed F1 menu. The installed button guide was switched from fixed PlayStation prompts to Automatic, with the prior controls file kept as `controls.before-interface.ini`.
 
-## Local release candidate
+## Earlier release candidate checks
 
-- Graphics in the launcher, F1 and the RecompLauncher manifest offers 60 FPS and 120 FPS (experimental). The default is 60 FPS. The timing setting takes effect at launch and the 120 FPS option uses the game's checked frame-limiter hook. Older executables use 60 FPS until rebuilt with this release.
+- The earlier experimental candidate exposed 120 FPS using the game's checked frame-limiter hook. Monado Next restored standard 60 FPS after reproducing a New Game loading crash.
 - On the RTX 5080, the normal mode averaged about 60 FPS in a warm 600-present window. The experimental mode activated the native hook and averaged about 92–108 FPS across warm 600-present windows. Full playthrough timing remains open.
 - The NVN-HLE runtime applies the anisotropic filtering setting and reads the game graphics overrides for internal resolution and motion blur. Exact render sizes and visual effects still need comparisons during play.
 - The F1 Cheats tab supports compatible build-matched Atmosphère files imported into a launcher profile. In a live test, the game executed an imported test entry and stopped it from F1. The ZIP includes the built-in High jump toggle, disabled by default. Its hook passed a reversible runtime test and registered during a live boot. No community cheat pack is bundled.

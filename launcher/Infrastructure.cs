@@ -272,6 +272,18 @@ namespace MonadoNext
             get { return !string.IsNullOrWhiteSpace(Options.Install) && File.Exists(RunPath("xcde.exe")) &&
                 File.Exists(RunPath("launch.env")) && File.Exists(RunPath("xc2_rt.dll")); }
         }
+        public bool HasCurrentGameHooks {
+            get {
+                string marker = DataPath("sites-exe.sha256");
+                string sites = Path.Combine(Root, "config", "sites-main.txt");
+                if (!Ready || !File.Exists(marker) || !File.Exists(sites)) return false;
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                using (var stream = File.OpenRead(sites)) {
+                    string siteHash = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
+                    return File.ReadAllText(marker).StartsWith(siteHash + " ", StringComparison.OrdinalIgnoreCase);
+                }
+            }
+        }
         public bool Running {
             get {
                 if (!Ready) return false;

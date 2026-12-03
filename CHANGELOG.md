@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.1.4
+
+- Keep NVIDIA DLSS for scene reconstruction and use a faster final upscale for the Switch 2 Edition's 1080p-to-4K network pass.
+- Add an optional **Reduced effects** setting in the launcher, F1 and the RecompLauncher graphics menu. It uses a lighter shadow mask, disables screen-space reflections, and cuts redundant Vulkan work.
+- Feed NVN-HLE frame updates into the freeze watchdog so normal rendering no longer triggers a missing-frame report.
+- Redraw in-game PlayStation, Xbox, and keyboard/mouse prompts with colored symbols and distinct stick, trigger, key, and mouse artwork.
+- Disable the renderer's periodic Windows memory scan during normal play to address the hitch it caused about once a minute.
+- Group the built-in cheats under **F1 → Cheats**. Options include party damage immunity, increased party attack damage, full party gauge, max gold, no fall damage, adjustable jump height, and multipliers for battle EXP, AP, SP, party Affinity EXP, material drop odds and higher-tier treasure chest odds.
+
 ## v0.1.3
 
 - Restored standard 60 FPS pacing and removed the frame-rate selector after reproducing a New Game loading crash with experimental 120 FPS. Existing settings also run at 60 FPS.

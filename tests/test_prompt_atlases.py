@@ -28,7 +28,7 @@ class PromptAtlasTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             source, output = Path(temp) / "source.wilay", Path(temp) / "output.wilay"
             source.write_bytes(header + compressed)
-            output.write_bytes(replace_atlas(source, (64, 32, 8, 4, 8, {"a": 6}), {"a": "@circle"}))
+            output.write_bytes(replace_atlas(source, (64, 32, 8, 4, 8, {"a": 6}), {"a": "@circle"}, "playstation"))
             patched, wrapper, data_start, stop, width, height, fmt, levels = unpack_layout(output)
         self.assertEqual(wrapper[16:], header[16:])
         self.assertEqual((data_start, stop, width, height, fmt, levels), (start, start + size, 64, 32, 77, 1))
@@ -44,7 +44,13 @@ class PromptAtlasTests(unittest.TestCase):
         self.assertEqual(graphics_overrides({}), {})
         with tempfile.TemporaryDirectory() as temp:
             config = Path(temp) / "lib_nx.ini"
-            config.write_bytes(b"red_Auto=on\r\nred_AtMinX=0.82\r\nred_AtMinY=0.82\r\nblur2=on\r\nblur2Str=10.0\r\n")
-            changes = graphics_overrides({"scene_resolution": "full", "motion_blur": "off"})
+            config.write_bytes(
+                b"red_Auto=on\r\nred_AtMinX=0.82\r\nred_AtMinY=0.82\r\nblur2=on\r\nblur2Str=10.0\r\n"
+                b"shadowHalf=off\r\nssr = on\r\nssrIntensity=1.0\r\n"
+            )
+            changes = graphics_overrides({
+                "scene_resolution": "full", "motion_blur": "off", "effects_quality": "reduced",
+            })
             self.assertEqual(patch_graphics(config, changes),
-                             b"red_Auto=off\r\nred_AtMinX=0.82\r\nred_AtMinY=0.82\r\nblur2=off\r\nblur2Str=10.0\r\n")
+                             b"red_Auto=off\r\nred_AtMinX=0.82\r\nred_AtMinY=0.82\r\nblur2=off\r\nblur2Str=10.0\r\n"
+                             b"shadowHalf=on\r\nssr = off\r\nssrIntensity=1.0\r\n")

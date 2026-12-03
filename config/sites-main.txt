@@ -3,3 +3,19 @@
 inline 7100492500
 # The game copies its frame-limiter period factor into s9 here.
 inline 710097970c
+# Built-in cheats at the gold read, gauge update, battle reward record and damage dispatch.
+inline 71000be278
+inline 710052084c
+inline 71000bc7bc
+inline 71000bc7c4
+inline 71004fe470
+inline 71004fc8a4
+# The first fall-height comparison on the normal landing path.
+inline 7100478344
+# Positive delta for a validated party affinity pair.
+inline 71000b8150
+# Native material drop weights and upper-tier chest rolls.
+inline 71000d0a80
+inline 71000d0b40
+inline 71000ca028
+inline 71000ca040

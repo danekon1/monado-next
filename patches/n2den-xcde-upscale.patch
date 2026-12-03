@@ -1,0 +1,125 @@
+--- a/src/video_core/renderer_vulkan/nvn/nvn_compute.cpp
++++ b/src/video_core/renderer_vulkan/nvn/nvn_compute.cpp
+@@ -220,10 +220,19 @@
+     // second DLSS over an already resolved, unjittered picture only adds a one-pixel checker.
+     // (With the Resolution setting active the network's 1:1 step is a copy instead, RunUpscale.)
+     const bool after_game_dlss = impl.dlss_upscaled_since_present && !scale.Active();
+-    const bool replacement_wanted = !after_game_dlss &&
+-                                    VideoCore::Upscaler::SelectHlePassPrecedence(
+-                                        backend, requested, scale.Active(), false)
+-                                        .replace_game_network;
++    // XC:DE's second upscale runs from 1080p to 4K after the game's DLSS evaluation.
++    // A spatial upscale here avoids a second temporal evaluation and the translated tensor pass.
++    constexpr u64 xcde_switch2 = 0x0400ff500e34a001ULL;
++    constexpr u64 xcde_4k_upscale = 0xd9aebf9ba6b97628ULL;
++    const bool spatial_after_dlss =
++        after_game_dlss && impl.title_id == xcde_switch2 &&
++        hash_it->second[STAGE_COMPUTE] == xcde_4k_upscale &&
++        Settings::values.nvn_upscaler.GetValue() == Settings::NvnUpscaler::Dlss && backend != VideoCore::Upscaler::Backend::Game;
++    const bool replacement_wanted = spatial_after_dlss ||
++                                    (!after_game_dlss &&
++                                     VideoCore::Upscaler::SelectHlePassPrecedence(
++                                         backend, requested, scale.Active(), false)
++                                         .replace_game_network);
+     const auto log_skip = [](u64 hash, std::string_view reason, const auto& details) {
+         static Common::BootCounter boot;
+         static std::set<std::pair<u64, std::string_view>> logged;
+@@ -369,7 +378,7 @@
+                         program_hash, words[0], words[1], words[2], words[3], words[4], words[5],
+                         words[6], words[7], input->desc.width, input->desc.height);
+                 });
+-            } else if (UpscaleNetwork(input_rect, output_rect, output_id)) {
++            } else if (UpscaleNetwork(input_rect, output_rect, output_id, spatial_after_dlss)) {
+                 if (same_size) {
+                     const u64 count = SameSizeReplaced().Next() + 1;
+                     const auto upscaled = impl.upscaled_stage;
+--- a/src/video_core/renderer_vulkan/nvn/nvn_draw.h
++++ b/src/video_core/renderer_vulkan/nvn/nvn_draw.h
+@@ -633,7 +633,8 @@
+     /// `output_id` is the storage image whose dimensions accepted output_rect; a network may bind
+     /// auxiliary images before its real output.
+     bool UpscaleNetwork(const VideoCore::Upscaler::Rect& input_rect,
+-                        const VideoCore::Upscaler::Rect& output_rect, u32 output_id);
++                        const VideoCore::Upscaler::Rect& output_rect, u32 output_id,
++                        bool spatial_after_dlss);
+     /// The backend the setting selects for a game's upscale stage (SelectBackend with the
+     /// device's tensor-core support, as the compute dispatch decides it).
+     [[nodiscard]] VideoCore::Upscaler::Backend SelectedUpscaleBackend(
+--- a/src/video_core/renderer_vulkan/nvn/nvn_upscale.cpp
++++ b/src/video_core/renderer_vulkan/nvn/nvn_upscale.cpp
+@@ -734,7 +734,8 @@
+ }
+
+ bool DrawContext::UpscaleNetwork(const VideoCore::Upscaler::Rect& input_rect,
+-                                 const VideoCore::Upscaler::Rect& output_rect, u32 output_id) {
++                                 const VideoCore::Upscaler::Rect& output_rect, u32 output_id,
++                                 bool spatial_after_dlss) {
+     const StageBindings& bound = stages[STAGE_COMPUTE];
+     if (bound.combined.empty()) {
+         return false;
+@@ -877,7 +878,18 @@
+     job.prefer_dlss = factor.Active() &&
+                       VideoCore::Upscaler::Effective() == Settings::Upscaler::Auto;
+     const char* stage = nullptr;
+-    if (input_rect.width == output_rect.width && input_rect.height == output_rect.height) {
++    if (spatial_after_dlss) {
++        // Use the already resolved image directly. If the layout changes, keep the original pass.
++        if (colour != network_input || input_rect.x != 0 || input_rect.y != 0 ||
++            output_rect.x != 0 || output_rect.y != 0 || input_rect.width != 1920 ||
++            input_rect.height != 1080 || output_rect.width != 3840 || output_rect.height != 2160) {
++            return false;
++        }
++        stage = "FSR1 (after game DLSS)";
++        if (!UpscaleWithoutDlss(job, true)) {
++            return false;
++        }
++    } else if (input_rect.width == output_rect.width && input_rect.height == output_rect.height) {
+         // A 1:1 network (only accepted under EDEN_NVN_REPLACE_SAME_SIZE_NETWORK=1, see
+         // nvn_compute.cpp): the stage is the experiment's, not the upscaler setting's.
+         // `colour` is the scene colour traced back through the packing prepass (linear, as for
+@@ -920,6 +932,9 @@
+         return false;
+     }
+     NoteUpscale(impl, job, stage);
++    if (spatial_after_dlss) {
++        impl.dlss_upscaled_since_present = true;
++    }
+     LogNetworkReplacement(stage, job.input_rect, job.output_rect, basis);
+     return true;
+ }
+--- a/src/shader_recompiler/ir_opt/global_memory_to_storage_buffer_pass.cpp
++++ b/src/shader_recompiler/ir_opt/global_memory_to_storage_buffer_pass.cpp
+@@ -33,6 +33,13 @@
+ /// Address in constant buffers to the storage buffer descriptor
+ struct StorageBufferAddr {
+     auto operator<=>(const StorageBufferAddr&) const noexcept = default;
++
++    // Compare the fields explicitly to avoid the MSVC STL's vectorized find path for this size.
++    bool operator==(const StorageBufferAddr& other) const noexcept {
++        return index == other.index && offset == other.offset && indirect == other.indirect &&
++               span_slot == other.span_slot && span_stride == other.span_stride &&
++               span_entry_offset == other.span_entry_offset;
++    }
+
+     u32 index;
+     u32 offset;
+--- a/src/video_core/renderer_vulkan/nvn/nvn_impl.h
++++ b/src/video_core/renderer_vulkan/nvn/nvn_impl.h
+@@ -1212,6 +1212,7 @@
+     VkBufferUsageFlags pool_usage{POOL_BUFFER_USAGE};
+
+     // --- replay thread only ---
++    u64 title_id{};
+     bool mario_kart_world{};
+     std::optional<bool> mkw_bc3_atlas_supported;
+     bool MkwBc3AtlasSupported();
+--- a/src/video_core/renderer_vulkan/nvn/nvn_context.cpp
++++ b/src/video_core/renderer_vulkan/nvn/nvn_context.cpp
+@@ -858,6 +858,7 @@
+             impl.ProcessSubmit(std::move(c));
+         }
+         void operator()(CmdSetTitle& c) const {
++            impl.title_id = c.title_id;
+             impl.mario_kart_world = c.title_id == Settings::MarioKartWorldProgramId;
+             if (impl.mario_kart_world) {
+                 LOG_INFO(Render_Vulkan,

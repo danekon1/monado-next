@@ -2,9 +2,38 @@
 
 Target build `BB7B2F62784F5FAA1282AA5F5C61EF168763DCD7` is the Switch 2 Edition. v0.1.3 uses the standard 60 FPS target and removes the frame-rate selector. Configuration files from earlier versions can still contain the experimental `[nvnhle] frame_rate = 120` value. They use standard pacing with the updated runtime.
 
+## Opening battle performance
+
+An RTX 5080 trace found the GPU busy for more than 99% of the slowest battle sample. A separate warm-cache run without GPU timestamp profiling confirmed the slowdown. The game reconstructs the scene to 1080p with DLSS, then runs another compute network to produce a 4K image. The launcher requested 1440p in these runs. The game still rendered its own 4K output surface.
+
+Monado Next v0.1.4 keeps the game's first DLSS pass when NVIDIA DLSS is selected. For the verified XC:DE shader and its 1080p-to-4K layout, the renderer uses the existing FSR1 scaling path for the second pass. Reduced effects also uses a lower-resolution shadow mask, turns off screen-space reflections, reuses staged geometry across more passes, and merges redundant Vulkan barriers.
+
+| Warm-cache opening-battle sample | Mean FPS | 99th percentile frame time |
+| --- | ---: | ---: |
+| v0.1.3 with DLSS and Full resolution request | 43.3 | 27.6 ms |
+| v0.1.4 renderer with the same graphics settings | 53.6 | 21.6 ms |
+| v0.1.4 renderer with Reduced effects, dynamic resolution and motion blur off | 59.4 | 19.3 ms |
+| v0.1.4 launcher after moving both renderer options before startup | 59.4 | 19.3 ms |
+
+These are 38-second samples on the same PC, using the game's opening battle at 1440p with a warm cache. The optimized sample includes player-controlled camera motion and had no frames over 25 ms in this window. The launcher passes the geometry and barrier options to the renderer before its DLL loads. Busy areas later in the game still need playthrough coverage.
+
 ## New Game loading regression
 
 The original experiment hit the same guest access violation during New Game loading with both stock and forced internal resolution. Testing the game wait hook and the faster display independently passed that transition at 60 FPS or below. A follow-up test changed Xenoblade's display-period virtual at `main+0x98ba00`, giving the limiter a 120 FPS target and using recent present timings for other callers. The title screen reached about 100 FPS, and loading still faulted in the same guest routine. The 120 FPS mode remains under investigation.
+
+One caller of that virtual at `main+0x979120` uses the display period to express an elapsed duration as a frame-budget percentage. The game limiter reads the period separately. The loading fault at `main+0x6902c0` is a read through an invalid pointer while processing indexed spatial data. The trace does not establish how that pointer became invalid. Future probes should keep the frame-budget consumer stable and trace the object's creation and lifetime through the loading transition. A 120 FPS frame also has only 8.33 ms available, compared with the warm battle sample's 19.3 ms at the 99th percentile.
+
+A separate local probe left the game's limiter alone through New Game and shortened its wait 80 seconds after the first present. The renderer's queue accepted 120 Hz from startup, and the host clocks kept their normal rate. The opening battle continued after the switch. Between 82 and 103 seconds it averaged 62.8 FPS, with a 20.5 ms 99th-percentile frame time and about 8.1 ms per frame spent recording renderer work. This run also tested a lower internal resolution ceiling and disabled ambient occlusion. The same experiment averaged 57.8 FPS before the switch, below the 59.3 FPS from the standard Reduced effects build in the matching 65–79 second window. The release settings use the tested standard configuration. Later scene loads and game-speed checks need more coverage.
+
+Uniform-buffer mirroring produced the same 59.4 FPS as the standard Reduced effects build. The Vulkan log confirmed that the embedded memory interface lacks the write tracking the mirror requires, so the renderer kept the buffers in guest memory.
+
+## Periodic stalls
+
+The 60 FPS playtest had a 51.6 ms frame around the first minute. A longer pacing probe recorded a 54.3 ms frame at the same point and five further 42–64 ms frames spaced about 60.5 seconds apart. The renderer logged a Windows process memory scan of about 100,000 allocations at each of those points. No shader compilation was recorded on those frames.
+
+Repeating the opening battle with the memory scan disabled lowered the worst frame from 54.3 ms to 24.3 ms between 55 and 65 seconds. The run ended after 78 seconds. The built-in runtime now disables the periodic scan by default. Set `EDEN_MEMORY_CENSUS_SEC=60` before launch to restore it when diagnosing memory growth.
+
+Scaling the renderer's targets to 75% in a separate probe averaged 64.2 FPS after the late limiter change in the 82–103 second window. It averaged 55.2 FPS in the 65–79 second window, below the standard render-target run's 59.7 FPS. The playtest keeps the standard render targets and timing.
 
 ## Baseline Windows probe
 

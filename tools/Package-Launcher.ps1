@@ -31,11 +31,14 @@ try {
         }
         if (Test-Path -LiteralPath "$renderer/SOURCE.txt" -PathType Leaf) {
             Copy-Item -LiteralPath "$renderer/SOURCE.txt" -Destination "$package/runtime/NVNHLE_SOURCE.txt"
+            Add-Content -LiteralPath "$package/runtime/NVNHLE_SOURCE.txt" -Value '
+Monado Next applies patches/n2den-xcde-upscale.patch to this renderer.
+See docs/RELEASING.md for the corresponding source and build steps.'
             Copy-Item -LiteralPath "$renderer/LICENSE.txt" -Destination "$package/runtime/NVNHLE_LICENSE.txt"
             Copy-Item -LiteralPath "$renderer/LICENSES" -Destination "$package/runtime/nvnhle-licenses" -Recurse
         }
     }
-    foreach ($script in 'Build-Game.ps1','Build-Launcher.ps1','Package-Launcher.ps1','Get-Baseline.ps1',
+    foreach ($script in 'Build-Game.ps1','Build-Launcher.ps1','Build-NvnRenderer.ps1','Package-Launcher.ps1','Get-Baseline.ps1',
         'Start-Baseline.ps1','Sync-MonadoRuntime.ps1','check_nup.py','local_data.py','prompt_atlases.py') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $script) -Destination "$package/tools"
     }

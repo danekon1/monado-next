@@ -14,9 +14,9 @@ Monado Next is an unofficial Windows PC launcher and recompiler for *Xenoblade C
 
 - **Set up from one screen.** Choose your game dump and an install folder. The launcher checks the file, downloads the tools it needs, and builds the game on your PC.
 - **Tune the graphics.** Pick a Low, Medium, High, or Ultra preset in the launcher or the in-game **F1** menu. Adjust resolution, texture filtering, and motion blur individually, and enable DLSS Super Resolution on supported NVIDIA RTX cards. Graphics changes apply when you restart the game.
-- **Play at the standard 60 FPS target.**
+- **Reduce frame drops.** v0.1.4 removes a recurring hitch and adds a **Reduced effects** option for demanding scenes. The game targets 60 FPS.
 - **See familiar button prompts.** Pick Nintendo Switch, Xbox, PlayStation, or keyboard icons. The F1 guide follows your input during play, and shared in-game prompts update at the next launch.
-- **Try mods and cheats.** Create profiles, import supported game-file mods and compatible cheats, or try the built-in **High jump** toggle. Use **Play without mods** to skip your mod profile.
+- **Try mods and cheats.** Import compatible mods and cheats, or open **F1 → Cheats** for built-in combat, progression, loot, and exploration options. Use **Mods & cheats → Rebuild game** to make the newest built-in cheats available in an existing installation.
 - **Back up saves and check performance.** Create or restore a save snapshot, and use **Diagnostics** to see how smoothly the game is rendering.
 
 ## Download and play
@@ -67,6 +67,7 @@ Monado Next is distributed under [GPL-3.0-or-later](LICENSE). Extracted game dat
 ## Thanks and credits
 
 - **Duck912 and contributors** for the *Xenoblade Chronicles: Definitive Edition – Switch 2 Edition* Windows recompilation and setup engine that Monado Next builds on. [XCDE Switch 2 recompilation](https://github.com/Duck912/xcde-ns2-recomp)
+- **Monado Reborn contributors** for documenting the Switch reward routines, and **Gamerjin** for researching the original game's party gauge. [Monado Reborn reward research](https://github.com/Ivanprestef2/Monado-Reborn/blob/main/runtime/hle/cheats_rewards.c) · [Switch cheat research](https://gbatemp.net/threads/cheat-codes-ams-and-sx-os-add-and-request.520293/post-10894604)
 - **weile10000 and the XC2 Switch 2 recompilation team** for the Windows and Vulkan foundation behind Duck912’s port. Thanks also to **Goldoire and the fefw-recomp contributors** for the runtime inherited through the XC2 project. [XC2 Switch 2 recompilation](https://github.com/weile10000/xc2-ns2-recomp) · [fefw-recomp runtime history](https://github.com/Duck912/xcde-ns2-recomp/blob/27403b72675140b34f3cfb677200f8852ee01529/third_party/fefw-recomp/UPSTREAM.md)
 - **drakolordx7 and nxrecomp contributors** for the tool that translates the game code for the Windows build, and **the n2den contributors** for the Vulkan renderer. [nxrecomp](https://github.com/drakolordx7/nxrecomp) · [n2den renderer source release](https://github.com/Duck912/xcde-ns2-recomp/releases/tag/v0.1.0)
 - **a55uka** for publishing the NUP format specification used by the launcher’s game-file checks, and **seedds and nxnative contributors** for Switch 2 research and audio work carried into the upstream runtime. [NUP v1 specification](https://github.com/a55uka/nup/blob/a4840f06c94ddeb414eea5b33c9704ffe995f11c/SPEC.md) · [nxnative](https://github.com/seedds/nxnative)
