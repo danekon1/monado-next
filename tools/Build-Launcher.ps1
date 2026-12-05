@@ -49,9 +49,11 @@ $references = @(
     "$framework/WPF/PresentationCore.dll", "$framework/WPF/PresentationFramework.dll",
     "$framework/WPF/WindowsBase.dll", "$framework/System.Xaml.dll",
     "$framework/System.Drawing.dll", "$framework/System.Windows.Forms.dll",
-    "$framework/System.Web.Extensions.dll"
+    "$framework/System.Web.Extensions.dll", "$framework/System.IO.Compression.dll",
+    "$framework/System.IO.Compression.FileSystem.dll"
 ) | ForEach-Object { "/reference:$_" }
-$sources = @((Join-Path $root 'launcher\Infrastructure.cs'), (Join-Path $root 'launcher\Launcher.cs'))
+$sources = 'Infrastructure.cs', 'Launcher.cs', 'LauncherArt.cs', 'LauncherUpdater.cs' |
+    ForEach-Object { Join-Path "$root/launcher" $_ }
 $presets = Join-Path $root 'config/graphics-presets.tsv'
 $arguments = @('/nologo', '/platform:x64', '/target:winexe', '/optimize+', "/win32icon:$icon", "/out:$target",
     "/resource:$presets,MonadoNext.GraphicsPresets") + $references + $sources

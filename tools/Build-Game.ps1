@@ -15,7 +15,8 @@ if (!(Test-Path -LiteralPath $Nup -PathType Leaf)) {
 }
 $dump = (Resolve-Path -LiteralPath $Nup).ProviderPath
 $destination = [IO.Path]::GetFullPath($InstallDirectory)
-$bundle = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../.local/xcde-baseline'))
+$bundle = $env:MONADO_NEXT_BASELINE_DIR
+if (!$bundle) { $bundle = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../.local/xcde-baseline')) }
 & "$PSScriptRoot/Get-Baseline.ps1" -Directory $bundle
 $python = Join-Path $bundle 'tools/python/python.exe'
 & $python "$PSScriptRoot/check_nup.py" $dump

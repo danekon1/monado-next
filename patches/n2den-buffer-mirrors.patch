@@ -1,0 +1,201 @@
+--- a/src/nvnhle/embed.cpp
++++ b/src/nvnhle/embed.cpp
+@@ -121,6 +121,28 @@
+ #endif
+         return reinterpret_cast<u8*>(va);
+     }
++    void Untrack(u64 id) override {
++        if (callbacks.untrack_pool) {
++            callbacks.untrack_pool(callbacks.user, id);
++        }
++    }
++    void Arm(u64 id, u64 va, u64 size) override {
++        if (callbacks.arm_pool) {
++            callbacks.arm_pool(callbacks.user, id, va, size);
++        }
++    }
++    void TakeWritten(u64 id, u64 va, u64 size, std::vector<std::pair<u64, u64>>& runs) override {
++        if (callbacks.take_pool_writes) {
++            callbacks.take_pool_writes(
++                callbacks.user, id, va, size,
++                [](void* out, uint64_t begin, uint64_t end) {
++                    static_cast<std::vector<std::pair<u64, u64>>*>(out)->emplace_back(begin, end);
++                }, &runs);
++        }
++    }
++    bool AnyWritten(u64 id, u64 va, u64 size) override {
++        return callbacks.pool_has_writes && callbacks.pool_has_writes(callbacks.user, id, va, size);
++    }
+ 
+ private:
+     HostCallbacks callbacks;
+@@ -251,9 +273,17 @@
+         s->present = std::make_unique<Vulkan::PresentManager>(
+             s->instance, *s->window, *s->device, *s->allocator, *s->scheduler, *s->swapchain,
+             s->surface);
+-        s->context = std::make_unique<Vulkan::Nvn::Context>(*s->device, *s->scheduler, *s->present,
+-                                                             *s->window, s->shader_notify,
+-                                                             s->load_progress);
++        std::function<u64(u64, u64)> track_read_only_pool;
++        const auto& host = info.host;
++        if (host.track_read_only_pool && host.untrack_pool && host.arm_pool &&
++            host.take_pool_writes && host.pool_has_writes) {
++            track_read_only_pool = [host](u64 address, u64 size) {
++                return host.track_read_only_pool(host.user, address, size);
++            };
++        }
++        s->context = std::make_unique<Vulkan::Nvn::Context>(
++            *s->device, *s->scheduler, *s->present, *s->window, s->shader_notify,
++            s->load_progress, std::function<void()>{}, std::move(track_read_only_pool));
+         // As RendererVulkan: the replay decodes ASTC itself into RGBA8 stand-ins.
+         Settings::SetAstcRecompressionOverride(Settings::AstcRecompression::Uncompressed);
+     } catch (const std::exception& e) {
+--- a/src/nvnhle/embed.h
++++ b/src/nvnhle/embed.h
+@@ -39,6 +39,15 @@
+     /// null. Both may be null. Used only with EDEN_NVN_ALIAS_IMPORT=1.
+     void* (*map_view)(void* user, uint64_t address, uint64_t size, void** view) = nullptr;
+     void (*unmap_view)(void* user, void* view) = nullptr;
++    // Optional CPU write tracking for read-only GPU buffer mirrors. All five callbacks
++    // must be supplied. A track of zero keeps the pool in guest memory.
++    using WrittenRun = void (*)(void* output, uint64_t begin, uint64_t end);
++    uint64_t (*track_read_only_pool)(void* user, uint64_t address, uint64_t size) = nullptr;
++    void (*untrack_pool)(void* user, uint64_t track) = nullptr;
++    void (*arm_pool)(void* user, uint64_t track, uint64_t address, uint64_t size) = nullptr;
++    void (*take_pool_writes)(void* user, uint64_t track, uint64_t address, uint64_t size,
++                             WrittenRun emit, void* output) = nullptr;
++    bool (*pool_has_writes)(void* user, uint64_t track, uint64_t address, uint64_t size) = nullptr;
+ };
+ 
+ struct StartInfo {
+--- a/src/video_core/renderer_vulkan/nvn/nvn_context.cpp
++++ b/src/video_core/renderer_vulkan/nvn/nvn_context.cpp
+@@ -1540,12 +1540,17 @@
+ Context::Context(const Device& device, Scheduler& scheduler, PresentManager& present_manager,
+                  Core::Frontend::EmuWindow& render_window, VideoCore::ShaderNotify& shader_notify,
+                  VideoCore::LoadProgressSink& load_progress,
+-                 std::function<void()> on_queue_submit)
++                 std::function<void()> on_queue_submit,
++                 std::function<u64(u64, u64)> track_read_only_pool)
+     : impl{std::make_unique<Impl>(
+           device, scheduler.submit_mutex,
+           std::make_unique<PresentManagerTarget>(device, present_manager, render_window),
+           ContextOptions{
+               .in_pass_queries = Settings::values.nvn_in_pass_queries.GetValue(),
++              .pool_mirror = track_read_only_pool ? std::optional{1u} : std::nullopt,
++              .try_storage_vram = track_read_only_pool ? std::optional{false} : std::nullopt,
++              .ubo_mirror = track_read_only_pool ? std::optional{true} : std::nullopt,
++              .track_read_only_pool = std::move(track_read_only_pool),
+               .shader_notify = &shader_notify,
+               .load_progress = &load_progress,
+               .on_queue_submit = std::move(on_queue_submit)},
+--- a/src/video_core/renderer_vulkan/nvn/nvn_context.h
++++ b/src/video_core/renderer_vulkan/nvn/nvn_context.h
+@@ -157,6 +157,9 @@
+     /// Test override for EDEN_NX2_TRY_REFUSED_SHADOW (copy shadows for written ranges of pools
+     /// without a mirror while pool mirrors are on).
+     std::optional<bool> refused_shadow{};
++    /// A host-provided tracker for read-only pool mirrors. Writing GPU storage through a
++    /// mirror requires a separate coherency mechanism and stays on the ordinary path.
++    std::function<u64(u64, u64)> track_read_only_pool{};
+     /// The status bar's shader build counter (PipelineCacheOptions::shader_notify). The renderer's
+     /// context passes the GPU's notifier; tests leave it null.
+     VideoCore::ShaderNotify* shader_notify{};
+@@ -329,7 +332,8 @@
+     Context(const Device& device, Scheduler& scheduler, PresentManager& present_manager,
+             Core::Frontend::EmuWindow& render_window, VideoCore::ShaderNotify& shader_notify,
+             VideoCore::LoadProgressSink& load_progress,
+-            std::function<void()> on_queue_submit = {});
++            std::function<void()> on_queue_submit = {},
++            std::function<u64(u64, u64)> track_read_only_pool = {});
+ 
+     /// Headless / test constructor. `submit_mutex` serializes queue submission with the other users
+     /// of the device's graphics queue; `present` may be null (Present then only completes).
+--- a/src/video_core/renderer_vulkan/nvn/nvn_pool_mirror.cpp
++++ b/src/video_core/renderer_vulkan/nvn/nvn_pool_mirror.cpp
+@@ -222,6 +222,9 @@
+ }
+ 
+ PoolMirror* Context::Impl::VramMirror(Pool& pool, bool create, bool storage) {
++    if (storage && options.track_read_only_pool) {
++        return nullptr;
++    }
+     // EDEN_NX2_TRY_VTXCOV_BIGPOOL: a read-only mirror of a pool over the TRY_STORAGE_VRAM limit
+     // stays read-only, and the pool gets no storage mirror (the limit bounds what raw-global
+     // dispatches copy in and snapshot); its storage ranges stay in guest memory, whose writes
+@@ -286,7 +289,9 @@
+         }
+         return refuse("budget");
+     }
+-    const u64 track_id = memory != nullptr ? memory->Track(pool.address, pool.size) : 0;
++    const u64 track_id = options.track_read_only_pool
++                             ? options.track_read_only_pool(pool.address, pool.size)
++                             : memory != nullptr ? memory->Track(pool.address, pool.size) : 0;
+     if (track_id == 0) {
+         if (!vram_mirror_no_tracker_logged) {
+             vram_mirror_no_tracker_logged = true;
+@@ -376,6 +381,10 @@
+     if (MirrorGpuWritten(pool, offset, size)) {
+         return false; // read where the GPU wrote it
+     }
++    if (options.track_read_only_pool && !ra.enabled) {
++        MirrorCollectCpuWrites(pool, *mirror, offset, size);
++        return mirror->pages.AllValid(offset, size);
++    }
+     if (mirror->write_epoch &&
+         mirror->write_epoch->load(std::memory_order_acquire) == mirror->epoch_clean) {
+         return true; // no page of the pool was written since the last whole-pool collect
+@@ -389,6 +398,14 @@
+     VC::GuestMemory* const memory = guest.load(std::memory_order_acquire);
+     if (memory == nullptr) {
+         return;
++    }
++    if (options.track_read_only_pool && !ra.enabled) {
++        if (mirror.host_watch_epoch == mirror_watch_epoch) {
++            return;
++        }
++        mirror.host_watch_epoch = mirror_watch_epoch;
++        offset = 0;
++        size = pool.size;
+     }
+     u64 epoch = 0;
+     if (mirror.write_epoch) {
+--- a/src/video_core/renderer_vulkan/nvn/nvn_impl.h
++++ b/src/video_core/renderer_vulkan/nvn/nvn_impl.h
+@@ -1141,6 +1141,8 @@
+     /// What the replay thread is doing (diagnostics only).
+     std::atomic<const char*> replay_stage{"starting"};
+     std::atomic<u64> replay_seq{0};
++    // Replay-thread only. Recheck host writes when recording begins or resumes.
++    u64 mirror_watch_epoch{1};
+     /// Per command kind (variant index): count and total nanoseconds in Dispatch.
+     std::array<std::atomic<u64>, 14> command_count{};
+     std::array<std::atomic<u64>, 14> command_ns{};
+--- a/src/video_core/renderer_vulkan/nvn/nvn_pool_mirror.h
++++ b/src/video_core/renderer_vulkan/nvn/nvn_pool_mirror.h
+@@ -118,6 +118,7 @@
+     /// of the pool is dirty, and the currency checks skip the tracker.
+     std::shared_ptr<const std::atomic<u64>> write_epoch;
+     u64 epoch_clean{~u64{0}};
++    u64 host_watch_epoch{};
+     /// Set with EDEN_NX2_NVN_WB_MONITOR.
+     std::shared_ptr<MirrorMonitor> monitor;
+     /// Guards the write-back merge's line mode (EDEN_NX2_TRY_WB_LINES); null: exact merge only.
+--- a/src/video_core/renderer_vulkan/nvn/nvn_exec.cpp
++++ b/src/video_core/renderer_vulkan/nvn/nvn_exec.cpp
+@@ -1236,6 +1236,7 @@
+ };
+ 
+ void Recorder::BeginSegment() {
++    ++impl.mirror_watch_epoch;
+     Segment segment;
+     segment.raw = impl.AcquireCommandBuffer();
+     flight.command_buffers.push_back(segment.raw);
+@@ -7811,6 +7812,7 @@
+             recorder->ra_snapshot = submission.uniform_snapshot != nullptr;
+         }
+         impl.replay_seq.store(submission.seq, std::memory_order_relaxed);
++        ++impl.mirror_watch_epoch;
+         Common::TlRing::Note(Common::TlRing::RRecB, submission.seq, released_here ? 2 : 0);
+         // Also for a resumed submission: the stage of the stream that suspended last ("waiting
+         // for an event") must not stand for the work of this one.

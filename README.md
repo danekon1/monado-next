@@ -14,7 +14,8 @@ Monado Next is an unofficial Windows PC launcher and recompiler for *Xenoblade C
 
 - **Set up from one screen.** Choose your game dump and an install folder. The launcher checks the file, downloads the tools it needs, and builds the game on your PC.
 - **Tune the graphics.** Pick a Low, Medium, High, or Ultra preset in the launcher or the in-game **F1** menu. Adjust resolution, texture filtering, and motion blur individually, and enable DLSS Super Resolution on supported NVIDIA RTX cards. Graphics changes apply when you restart the game.
-- **Reduce frame drops.** v0.1.4 removes a recurring hitch and adds a **Reduced effects** option for demanding scenes. The game targets 60 FPS.
+- **Reduce frame drops.** The renderer reuses GPU buffers across passes to cut repeated copies. The game targets 60 FPS, and **Reduced effects** can help in demanding scenes.
+- **Update in the launcher.** The standalone launcher checks GitHub on startup and shows **Update to [version]** when a new release is available. Confirm to download, verify, and restart into the update.
 - **See familiar button prompts.** Pick Nintendo Switch, Xbox, PlayStation, or keyboard icons. The F1 guide follows your input during play, and shared in-game prompts update at the next launch.
 - **Try mods and cheats.** Import compatible mods and cheats, or open **F1 → Cheats** for built-in combat, progression, loot, and exploration options. Use **Mods & cheats → Rebuild game** to make the newest built-in cheats available in an existing installation.
 - **Back up saves and check performance.** Create or restore a save snapshot, and use **Diagnostics** to see how smoothly the game is rendering.
@@ -27,6 +28,8 @@ Monado Next is an unofficial Windows PC launcher and recompiler for *Xenoblade C
 4. After the **Ready to play** prompt, select **Play game**. In-game settings are under **F1**.
 
 You'll need .NET Framework 4.8 and a Vulkan-capable graphics driver. If you already built the game with an earlier Monado Next release, select the same installation folder. The launcher updates the runtime on the next play and keeps your game data, settings, and saves.
+
+Download v0.1.5 manually if you're coming from an older release. After that, keep opening **Monado Next.exe** from the folder you extracted. It opens the installed update automatically.
 
 ## What’s next
 
@@ -73,6 +76,7 @@ Monado Next is distributed under [GPL-3.0-or-later](LICENSE). Extracted game dat
 - **a55uka** for publishing the NUP format specification used by the launcher’s game-file checks, and **seedds and nxnative contributors** for Switch 2 research and audio work carried into the upstream runtime. [NUP v1 specification](https://github.com/a55uka/nup/blob/a4840f06c94ddeb414eea5b33c9704ffe995f11c/SPEC.md) · [nxnative](https://github.com/seedds/nxnative)
 - **vinitaison and Ivanprestef2** for Monado and Monado-Reborn, which were reference projects for launcher integration and save handling. [Monado](https://github.com/vinitaison/Monado) · [Monado-Reborn](https://github.com/Ivanprestef2/Monado-Reborn)
 - **elripalda and the RecompLauncher contributors** for the manifest format and developer guide used to connect setup, settings, and play. [RecompLauncher developer guide](https://github.com/elripalda/RecompLauncher/blob/main/docs/DEVELOPERS.md)
+- **IvanBarbosaFilho and the Yakuza Kenzan Recomp team** for the animated launcher presentation that inspired the new Play page. [Yakuza Kenzan Recomp](https://github.com/IvanBarbosaFilho/Yakuza-Kenzan-Recomp)
 - **Monolith Soft and Nintendo** for the original game, and everyone who tested early builds and reported issues.
 
 The release ZIP carries third-party notices for its runtime. See the upstream notices and project notes for the libraries, tools, and other references behind the build. [Upstream third-party notices](https://github.com/Duck912/xcde-ns2-recomp/blob/27403b72675140b34f3cfb677200f8852ee01529/THIRD_PARTY_NOTICES.md) · [Foundation review](docs/FOUNDATIONS.md) · [Runtime source and build guide](docs/RELEASING.md#rebuild-the-runtime)

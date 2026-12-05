@@ -35,6 +35,42 @@ Repeating the opening battle with the memory scan disabled lowered the worst fra
 
 Scaling the renderer's targets to 75% in a separate probe averaged 64.2 FPS after the late limiter change in the 82–103 second window. It averaged 55.2 FPS in the 65–79 second window, below the standard render-target run's 59.7 FPS. The playtest keeps the standard render targets and timing.
 
+## GPU work to reduce
+
+The released renderer's detailed opening-battle trace at the 60 FPS target measured 19.34 ms of GPU work per frame in a 515-frame sample ending at 62 seconds. Per-pass instrumentation adds overhead. Earlier frame-only measurements put the same scene around 16 ms of GPU work per frame. Native 120 FPS needs the complete frame in 8.33 ms.
+
+The largest tagged cost was copying temporary storage-buffer snapshots, at 1.70 ms per frame across about 28 copies. One geometry pass took 0.65 ms per frame and render-target feedback copies took another 0.64 ms. These are candidates for reducing renderer work while preserving buffer visibility and draw order. Adding the three measured costs together still leaves substantial work to reach 120 FPS. The trace is in `D:\Monado Next Work\v013 frame QA\014 detailed battle pipeline\user\log\eden_log.txt`.
+
+Reducing the ordinary snapshot limit to 256 KiB left the expensive 384,000-byte copies active. The renderer uses a separate limit when it cannot mirror a pool. Applying 256 KiB to that fallback removed those copies from the top profile tags, and the 52–62 second window went from 19.34 ms to 20.36 ms of GPU work per frame. The 99th percentile rose from 22.44 ms to 23.55 ms. The fallback lets shaders work in device-local memory, so the copy cost alone is a poor guide to whether the fallback pays off. Keep the released limits.
+
+A half-resolution target probe used the same late limiter change as the 75% trial. Between 82 and 103 seconds it averaged 58.37 FPS with a 19.76 ms 99th percentile. The comparable standard-target probe averaged 61.87 FPS, and the 75% probe averaged 64.24 FPS. The half-resolution probe's first DLSS output was 960 × 540, but the renderer still logged an FSR1 upscale to a 3840 × 2160 twin. This changed the resource path as well as the dimensions. The next useful comparison isolates the final full-size surface and its associated work while keeping the temporal input and scene timing constant.
+
+With standard render targets and FSR1 selected, the same late pacing experiment averaged 55.47 FPS with a 22.18 ms 99th percentile. The DLSS route remains the faster choice in this sample. Evidence for both tests is under the local QA directories `014 render target 50 percent` and `014 late FSR1 QA`.
+
+### Isolating post-processing and GPU buffer work
+
+The v0.1.5 research build tested writing the final scene upscale at 2880 × 1620 while leaving the guest's 4K image descriptors alone. Scaling scene buffers as well as output averaged 59.32 FPS after the late pacing switch. Scaling only the 4K surfaces, so the first DLSS output remained 1920 × 1080, averaged 63.70 FPS with a 20.03 ms 99th percentile. That tail is still beyond the 16.67 ms budget for a 60 FPS frame.
+
+A separate prototype wrote the FSR1 sharpening pass straight into the game's full-size output and eliminated the intermediate image copy. The battle geometry and HUD rendered in a visual spot check. The run averaged 56.25 FPS with a 20.47 ms 99th percentile after the switch, versus 55.86 FPS and 20.42 ms with the same build's ordinary output path. Those samples show no useful gain. A lighter effects trial averaged 57.35 FPS with a 19.96 ms 99th percentile, also short of sustained 60 FPS.
+
+The embedding API previously supplied no CPU write tracking for persistent GPU buffer mirrors. A local prototype reused the runtime's VAMM write tracker for read-only mirrors and proved that the game can create them. The isolated Windows check verified that collecting one page range preserves writes recorded outside that range and that a mapping change is reported. Querying the tracker for each draw was too costly, so the next prototype collects updates once per replay recording segment, including when work resumes after a wait.
+
+The batched prototype kept 111 MiB in 17 read-only mirrors as the opening battle loaded. It averaged 62.35 FPS with an 18.70 ms 99th-percentile frame time after the late pacing switch. The same-session baseline averaged 55.86 FPS with a 20.42 ms 99th percentile. Both samples cover 82–103 seconds of presents. The normal 60 FPS preview uses the batched mirrors and retains the original clock.
+
+v0.1.5 enables the batched mirrors for the supported Switch 2 Edition build. The runtime changes are in `patches/interface-runtime.patch`. Apply `patches/n2den-buffer-mirrors.patch` after the upscale patch and rebuild the renderer bundle and runtime together because the embedding interface changed. [Runtime build guide](RELEASING.md#rebuild-the-runtime)
+
+### 60 FPS presentation on high-refresh displays
+
+At a fixed 180 Hz display rate, an evenly delivered 60 FPS frame spans three refreshes. Standard VSync uses the FIFO presentation queue and displays completed frames in order. The preview keeps the ordinary one-frame GPU queue limit. [Vulkan presentation modes](https://docs.vulkan.org/refpages/latest/refpages/source/VkPresentModeKHR.html)
+
+Windows reported 143 Hz on the test PC, so these measurements describe frame delivery from the renderer on that display. The preview's 38-second opening-battle run averaged 59.84 FPS with Mailbox and 59.91 FPS with FIFO. Their 99th-percentile frame times were 19.23 ms and 19.25 ms respectively. The longest frame was 23.89 ms with Mailbox and 21.35 ms with FIFO. Both runs had zero frames over 25 ms. The local preview is set to standard VSync.
+
+The packaged v0.1.5 runtime reached the opening battle at 2560 × 1440 with DLSS, Reduced effects, and standard VSync on the RTX 5080 test PC. The 38-second sample averaged 59.10 FPS, with a 20.36 ms 99th percentile and a longest frame of 22.53 ms. The log confirmed that 17 mirrors held 111 MiB of read-only buffers in VRAM. A full playthrough and 180 Hz testing remain open.
+
+### 90 FPS loading check
+
+The title screen averaged 89.98 FPS with an 11.33 ms 99th percentile. Starting New Game while the higher target was active hit the same guest function and invalid address as the earlier 120 FPS attempt. The guest tried to read `0x23ba582182` inside `main+0x6902c0`. v0.1.5 uses the standard game timing.
+
 ## Baseline Windows probe
 
 On the separate clean QA install, I requested 120 through both of the existing host environment settings, `NXRT_XC2_FPS` and `NXRT_NVN_PRESENT_INTERVAL_HZ`. The title screen averaged 16.780 ms over a warm sample of 600 presents, around 59.6 FPS. The boot log confirmed the Switch 2 Edition bypasses Xenoblade Chronicles 2's main-module hooks, including that title's timing hook. NVN-HLE uses its own display pacing. The original launch configuration was restored immediately after creating the test process.

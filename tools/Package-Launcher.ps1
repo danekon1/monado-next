@@ -32,7 +32,7 @@ try {
         if (Test-Path -LiteralPath "$renderer/SOURCE.txt" -PathType Leaf) {
             Copy-Item -LiteralPath "$renderer/SOURCE.txt" -Destination "$package/runtime/NVNHLE_SOURCE.txt"
             Add-Content -LiteralPath "$package/runtime/NVNHLE_SOURCE.txt" -Value '
-Monado Next applies patches/n2den-xcde-upscale.patch to this renderer.
+Monado Next applies patches/n2den-xcde-upscale.patch and patches/n2den-buffer-mirrors.patch to this renderer.
 See docs/RELEASING.md for the corresponding source and build steps.'
             Copy-Item -LiteralPath "$renderer/LICENSE.txt" -Destination "$package/runtime/NVNHLE_LICENSE.txt"
             Copy-Item -LiteralPath "$renderer/LICENSES" -Destination "$package/runtime/nvnhle-licenses" -Recurse

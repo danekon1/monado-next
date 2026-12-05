@@ -38,17 +38,21 @@ namespace MonadoNext
                 string state = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "Monado Next", "launcher.json");
                 if (args.Contains("--prepare") || args.Contains("--play")) return ManagedLaunch(new Runtime(folder.FullName, ""), args);
-                var runtime = new Runtime(folder.FullName, state);
+                string home = LauncherUpdater.Home(folder.FullName);
+                var runtime = new Runtime(folder.FullName, state, home);
                 int installArg = Array.IndexOf(args, "--install");
                 if (installArg >= 0 && installArg + 1 < args.Length) runtime.Options.Install = System.IO.Path.GetFullPath(args[installArg + 1]);
                 if (args.Contains("--verify-ui")) return Verify(runtime);
+                if (!args.Contains("--update-start") &&
+                    LauncherUpdater.TryRedirect(home, new Version(ReleaseVersion), runtime.Options.Install)) return 0;
                 var app = new Application();
                 app.Run(new Launcher(runtime));
                 return 0;
             }
             catch (Exception e)
             {
-                MessageBox.Show(e.Message, "Monado Next", MessageBoxButton.OK, MessageBoxImage.Error);
+                if (args.Contains("--verify-ui") || args.Contains("--update-start")) Console.Error.WriteLine(e.Message);
+                else MessageBox.Show(e.Message, "Monado Next", MessageBoxButton.OK, MessageBoxImage.Error);
                 return 1;
             }
         }
@@ -166,6 +170,8 @@ namespace MonadoNext
         private readonly StackPanel content = new StackPanel();
         private readonly TextBlock footer;
         private readonly Button[] nav = new Button[6];
+        private readonly Button updateLink;
+        private Version availableUpdate;
         private readonly ScrollViewer scroller;
         private TextBlock live;
         private StackPanel setupControls;
@@ -210,10 +216,17 @@ namespace MonadoNext
             shell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(196) });
             shell.ColumnDefinitions.Add(new ColumnDefinition());
             var rail = new DockPanel { Background = RailColor, LastChildFill = false };
-            var brand = new StackPanel { Margin = new Thickness(22, 25, 20, 32) };
-            brand.Children.Add(Mark(46));
-            brand.Children.Add(Caption("Monado Next", 22, TextColor, 9, true));
-            brand.Children.Add(Caption("Developed by Danekon", 12, Muted, 2));
+            var brand = new StackPanel { Margin = new Thickness(14, 22, 14, 20) };
+            var brandTitle = Caption("Monado Next", 22, TextColor, 0, true);
+            brandTitle.TextAlignment = TextAlignment.Center;
+            brand.Children.Add(brandTitle);
+            var mark = Mark(35);
+            mark.HorizontalAlignment = HorizontalAlignment.Center;
+            mark.Margin = new Thickness(0, 6, 0, 5);
+            brand.Children.Add(mark);
+            var brandCredit = Caption("Developed by Danekon", 12, Muted);
+            brandCredit.TextAlignment = TextAlignment.Center;
+            brand.Children.Add(brandCredit);
             DockPanel.SetDock(brand, Dock.Top); rail.Children.Add(brand);
             string[] pages = { "Play", "Graphics", "Controls", "Mods & cheats", "Saves", "Diagnostics" };
             for (int i = 0; i < pages.Length; i++)
@@ -228,6 +241,10 @@ namespace MonadoNext
             var version = Caption("Windows x64  ·  " + Program.ReleaseVersion, 12, Muted);
             version.Margin = new Thickness(22, 0, 14, 20);
             DockPanel.SetDock(version, Dock.Bottom); rail.Children.Add(version);
+            updateLink = AsyncAction("Update available", InstallLauncherUpdate, true);
+            updateLink.Margin = new Thickness(13, 2, 13, 8);
+            updateLink.Visibility = Visibility.Collapsed;
+            DockPanel.SetDock(updateLink, Dock.Bottom); rail.Children.Add(updateLink);
             shell.Children.Add(new Border { Background = RailColor, BorderBrush = Line,
                 BorderThickness = new Thickness(0, 0, 1, 0), Child = rail });
 
@@ -238,7 +255,7 @@ namespace MonadoNext
             var status = new Border { BorderBrush = Line, BorderThickness = new Thickness(0, 1, 0, 0), Child = footer };
             DockPanel.SetDock(status, Dock.Bottom); panel.Children.Add(status);
             content.Margin = new Thickness(30, 24, 30, 26);
-            scroller = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden };
+            scroller = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             panel.Children.Add(scroller);
             Grid.SetColumn(panel, 1); shell.Children.Add(panel);
             Content = shell;
@@ -247,6 +264,43 @@ namespace MonadoNext
             timer.Tick += (sender, e) => UpdateStatus();
             timer.Start();
             Closed += (sender, e) => timer.Stop();
+            Loaded += CheckForLauncherUpdateOnLoad;
+        }
+
+        private async void CheckForLauncherUpdateOnLoad(object sender, RoutedEventArgs args)
+        {
+            Loaded -= CheckForLauncherUpdateOnLoad;
+            try { await CheckForLauncherUpdate(); }
+            catch (System.Net.WebException) { }
+            catch (InvalidDataException) { }
+            catch (IOException) { }
+        }
+
+        private async Task<string> CheckForLauncherUpdate()
+        {
+            var latest = await Runtime.LatestLauncherVersion();
+            bool available = latest > new Version(Program.ReleaseVersion);
+            availableUpdate = available ? latest : null;
+            if (available) updateLink.Content = "Update to " + latest;
+            updateLink.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+            return available ? "Monado Next " + latest + " is available. Select Update to install it." :
+                "You have the latest Monado Next release.";
+        }
+
+        private async Task InstallLauncherUpdate()
+        {
+            var target = availableUpdate;
+            if (target == null) return;
+            EnsureStopped();
+            if (MessageBox.Show(this, "Download Monado Next " + target + " and restart the launcher when it is ready?",
+                "Launcher update", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            await Run(async () =>
+            {
+                await Task.Run(() => LauncherUpdater.Install(runtime.Home, target, runtime.Options.Install,
+                    message => Dispatcher.BeginInvoke(new System.Action(() => Report(message)))));
+                Close();
+                return "Launcher updated.";
+            }, "Preparing launcher update…");
         }
 
         private static FrameworkElement Mark(double size)
@@ -258,6 +312,8 @@ namespace MonadoNext
                 Data = Geometry.Parse("M12,28 L23,12 L26,21 L35,17 L25,36 L22,27 Z") });
             return new Viewbox { Width = size, Height = size, Child = canvas, HorizontalAlignment = HorizontalAlignment.Left };
         }
+
+
 
         private static TextBlock Caption(string text, double size, Brush brush, double top = 0, bool strong = false)
         {
@@ -462,32 +518,21 @@ namespace MonadoNext
 
         private void Home()
         {
+            content.Children.Add(LauncherArt.Create(runtime.Root));
             if (!runtime.Ready)
             {
-                Header("Set up Monado Next", "Build Xenoblade Chronicles: Definitive Edition – Nintendo Switch 2 Edition on this PC.");
+                Header("Set up Monado Next");
                 Installation(Card("Game setup", "Choose your own decrypted Switch 2 Edition 2.0.0 NUP and a folder on a drive with at least 42 GiB free. Setup validates the file, downloads the tools, and builds the game."), true);
                 return;
             }
 
-            var hero = new Grid { Background = new LinearGradientBrush(
-                (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#1D2027"),
-                (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#342027"), 12), ClipToBounds = true };
-            var stripes = new Canvas { Width = 232, Height = 170, HorizontalAlignment = HorizontalAlignment.Right,
-                VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false };
-            stripes.Children.Add(new Line { X1 = 207, Y1 = -8, X2 = 88, Y2 = 171, Stroke = Accent, StrokeThickness = 51, Opacity = .5 });
-            stripes.Children.Add(new Line { X1 = 226, Y1 = -8, X2 = 107, Y2 = 171, Stroke = Blue, StrokeThickness = 2, Opacity = .8 });
-            stripes.Children.Add(new Line { X1 = 254, Y1 = -8, X2 = 135, Y2 = 171, Stroke = Blue, StrokeThickness = 1, Opacity = .4 });
-            hero.Children.Add(stripes);
-            var intro = new StackPanel { Margin = new Thickness(24, 23, 24, 22) };
-            intro.Children.Add(Caption("Xenoblade Chronicles", 33, TextColor, 0, true));
-            intro.Children.Add(Caption("Definitive Edition  /  Switch 2 Edition", 14, Muted, 3));
-            playStatus = Caption("", 13, Blue, 13, true); intro.Children.Add(playStatus);
+            var intro = new StackPanel { Margin = new Thickness(20, 14, 20, 15) };
+            playStatus = Caption("", 13, Blue, 0, true); intro.Children.Add(playStatus);
             play = AsyncAction("Play game", () => Launch(false), true);
             play.MinWidth = 132;
             intro.Children.Add(Buttons(play, AsyncAction("Play without mods", () => Launch(true))));
-            hero.Children.Add(intro);
-            content.Children.Add(new Border { CornerRadius = new CornerRadius(9), BorderBrush = Line,
-                BorderThickness = new Thickness(1), Child = hero });
+            content.Children.Add(new Border { Background = Surface, CornerRadius = new CornerRadius(9),
+                BorderBrush = Line, BorderThickness = new Thickness(1), Child = intro });
 
             var setup = new StackPanel { Margin = new Thickness(16, 2, 16, 14) };
             content.Children.Add(new Expander { Header = "Installation", Foreground = TextColor,
@@ -499,7 +544,7 @@ namespace MonadoNext
         private string InstallationFolder
         {
             get { return string.IsNullOrWhiteSpace(runtime.Options.Install)
-                ? System.IO.Path.Combine(runtime.Root, "Game files") : runtime.Options.Install; }
+                ? System.IO.Path.Combine(runtime.Home, "Game files") : runtime.Options.Install; }
         }
 
         private void Installation(StackPanel setup, bool firstRun)
@@ -983,6 +1028,9 @@ namespace MonadoNext
         private void Diagnostics()
         {
             Header("Diagnostics");
+            var updates = Card("Launcher updates");
+            updates.Children.Add(AsyncAction("Check for launcher updates", () =>
+                Run(CheckForLauncherUpdate, "Checking Monado Next releases…")));
             if (!RequireInstall()) return;
             var metrics = Card("Renderer");
             live = Caption("", 14, Accent, 7); metrics.Children.Add(live);

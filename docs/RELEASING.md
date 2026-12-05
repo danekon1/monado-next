@@ -18,17 +18,21 @@
 
 5. Review the draft and its assets on GitHub before publishing. Keep the root `recomplauncher.json` in the ZIP so the client can discover its setup, play and settings options.
 
+The standalone launcher checks GitHub's latest published stable release. Keep the tag in `vX.Y.Z` format and upload the generated `Monado-Next-X.Y.Z-Windows-x64.zip` and its matching `.zip.sha256` together. Launch the extracted package and test the updater before publishing.
+
 ## Rebuild the runtime
 
 The matching runtime source comprises [Duck912's pinned source tree](https://github.com/Duck912/xcde-ns2-recomp/tree/27403b72675140b34f3cfb677200f8852ee01529), this repository's [interface runtime patch](../patches/interface-runtime.patch), and the [n2den source archive](https://github.com/Duck912/xcde-ns2-recomp/releases/tag/v0.1.0) from the same upstream release. The n2den distribution identifies source commit `5afc024b6f1dc1f4e78734988c5adfb591f0948a`. Its source archive contains `src/nvnhle/make_dist.sh` and the code for the static dependencies.
 
-Clone the pinned upstream tree into `.local/runtime-interface-src` and apply the interface patch. Preserve the upstream n2den distribution's source and license notices in `.local/renderer-dist`. Extract the pinned n2den source archive and apply [the renderer patch](../patches/n2den-xcde-upscale.patch). Build the patched library with CMake, Ninja, `clang-cl`, `llvm-lib` and [Khronos glslang](https://github.com/KhronosGroup/glslang/releases/tag/16.6.0) from a Visual Studio x64 developer PowerShell.
+Clone the pinned upstream tree into `.local/runtime-interface-src` and apply the interface patch. Preserve the upstream n2den distribution's source and license notices in `.local/renderer-dist`. Extract the pinned n2den source archive and apply the [upscaling](../patches/n2den-xcde-upscale.patch) and [buffer mirror](../patches/n2den-buffer-mirrors.patch) patches in that order. Build the patched library with CMake, Ninja, `clang-cl`, `llvm-lib` and [Khronos glslang](https://github.com/KhronosGroup/glslang/releases/tag/16.6.0) from a Visual Studio x64 developer PowerShell.
 
 ```powershell
 $renderer = 'D:/Builds/n2den-nvnhle-src-0.1.0'
 $glslang = 'D:/Builds/glslang/bin/glslang.exe'
 $rendererPatch = (Resolve-Path './patches/n2den-xcde-upscale.patch').ProviderPath
 git -C $renderer apply --no-index $rendererPatch
+$bufferPatch = (Resolve-Path './patches/n2den-buffer-mirrors.patch').ProviderPath
+git -C $renderer apply --no-index $bufferPatch
 ./tools/Build-NvnRenderer.ps1 -SourceDirectory $renderer -BuildDirectory 'D:/Builds/n2den-build' `
     -BundleDirectory '.local/renderer-dist' -GlslangValidator $glslang
 ```

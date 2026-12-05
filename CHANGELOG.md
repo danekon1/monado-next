@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.1.5
+
+- Reuse read-only GPU buffers across rendering passes and batch updates to reduce repeated uploads in demanding scenes.
+- Keep the game's standard 60 FPS target and normal display presentation. Higher game frame rates remain in development.
+- Add a large animated Play-page banner with the full game title above the Monado Next wordmark, an original blade, and orbiting lights. It follows the Windows animation preference.
+- Check for new stable GitHub releases automatically when the standalone launcher opens and show an update button when a newer version is available.
+- Download and verify updates after confirmation, then restart into the new version. Reuse the existing game installation, settings, saves, and cached setup tools.
+
 ## v0.1.4
 
 - Keep NVIDIA DLSS for scene reconstruction and use a faster final upscale for the Switch 2 Edition's 1080p-to-4K network pass.

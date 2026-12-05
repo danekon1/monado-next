@@ -254,12 +254,14 @@ namespace MonadoNext
         private static readonly Regex Present = new Regex(@"last 600 presents: frame (\d+) us \(max (\d+), (\d+) over 100 ms\)");
         private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
         public readonly string Root;
+        public readonly string Home;
         public readonly string StateFile;
         public Settings Options;
 
-        public Runtime(string root, string stateFile)
+        public Runtime(string root, string stateFile, string home = null)
         {
             Root = root;
+            Home = home ?? root;
             StateFile = stateFile;
             Options = File.Exists(StateFile) ? Json.Deserialize<Settings>(File.ReadAllText(StateFile)) : new Settings();
             if (Options == null) Options = new Settings();
@@ -342,25 +344,27 @@ namespace MonadoNext
             string[] start = { "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                 "-File", Path.Combine(Root, "tools", script) };
             string modules = Path.Combine(Path.GetDirectoryName(shell), "Modules");
-            return Command(shell, start.Concat(arguments), append, modules);
+            return Command(shell, start.Concat(arguments), append, modules, BaselineDirectory);
         }
+
+        private string BaselineDirectory { get { return Path.Combine(Home, ".local", "xcde-baseline"); } }
 
         public async Task<string> LocalData(params string[] arguments)
         {
-            string py = Path.Combine(Root, ".local", "xcde-baseline", "tools", "python", "python.exe");
+            string py = Path.Combine(BaselineDirectory, "tools", "python", "python.exe");
             if (!File.Exists(py)) await PowerShell("Get-Baseline.ps1");
             string[] start = { Path.Combine(Root, "tools", "local_data.py"), Options.Install };
             return await Command(py, start.Concat(arguments), null);
         }
 
-        private static string Quote(string value)
+        internal static string Quote(string value)
         {
             return "\"" + Regex.Replace(value, @"(\\*)(""|$)", m => new string('\\',
                 m.Groups[1].Length * 2 + (m.Groups[2].Length == 0 ? 0 : 1)) + m.Groups[2].Value) + "\"";
         }
 
         private static Task<string> Command(string executable, IEnumerable<string> args, Action<string> append,
-            string powerShellModules = null)
+            string powerShellModules = null, string baselineDirectory = null)
         {
             return Task.Run(() => {
                 var start = new ProcessStartInfo(executable, string.Join(" ", args.Select(Quote)))
@@ -375,6 +379,7 @@ namespace MonadoNext
                 start.EnvironmentVariables["PYTHONUTF8"] = "1";
                 // A launcher started from PowerShell 7 can inherit its incompatible modules.
                 if (powerShellModules != null) start.EnvironmentVariables["PSModulePath"] = powerShellModules;
+                if (baselineDirectory != null) start.EnvironmentVariables["MONADO_NEXT_BASELINE_DIR"] = baselineDirectory;
                 var output = new StringBuilder();
                 using (var process = new Process { StartInfo = start })
                 {
@@ -399,16 +404,40 @@ namespace MonadoNext
 
         public static Task<string> CheckUpdate()
         {
+            return LatestReleaseTag("Duck912/xcde-ns2-recomp");
+        }
+
+        public static async Task<Version> LatestLauncherVersion()
+        {
+            string tag = await LatestReleaseTag("danekon1/monado-next").ConfigureAwait(false);
+            Version version;
+            if (!tag.StartsWith("v", StringComparison.Ordinal) ||
+                !Version.TryParse(tag.Substring(1), out version) ||
+                version.Build < 0 || version.Revision >= 0)
+                throw new InvalidDataException("GitHub returned an unrecognized Monado Next release version.");
+            return version;
+        }
+
+        private static Task<string> LatestReleaseTag(string repository)
+        {
             return Task.Run(() => {
-                var request = (HttpWebRequest)WebRequest.Create("https://api.github.com/repos/Duck912/xcde-ns2-recomp/releases/latest");
+                ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+                var request = (HttpWebRequest)WebRequest.Create("https://api.github.com/repos/" + repository + "/releases/latest");
                 request.Timeout = 12000;
                 request.ReadWriteTimeout = 12000;
                 request.UserAgent = "Monado-Next";
                 using (var response = request.GetResponse())
                 using (var reader = new StreamReader(response.GetResponseStream()))
                 {
-                    var release = Json.Deserialize<Dictionary<string, object>>(reader.ReadToEnd());
-                    return Convert.ToString(release["tag_name"], CultureInfo.InvariantCulture);
+                    string body = reader.ReadToEnd();
+                    Dictionary<string, object> release;
+                    try { release = Json.Deserialize<Dictionary<string, object>>(body); }
+                    catch (ArgumentException e) { throw new InvalidDataException("GitHub returned an invalid release response.", e); }
+                    catch (InvalidOperationException e) { throw new InvalidDataException("GitHub returned an invalid release response.", e); }
+                    object value;
+                    if (release == null || !release.TryGetValue("tag_name", out value) || !(value is string))
+                        throw new InvalidDataException("The GitHub response is missing its release version.");
+                    return (string)value;
                 }
             });
         }

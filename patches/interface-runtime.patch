@@ -108,6 +108,27 @@ index 2f89eca..4d4945d 100644
  // Publishes the external input source's mapped Switch state (buttons + sticks -32767..32767) so the F1 menu's
  // gamepad navigation (- + + chord, A/B/D-pad) and Live Switch Pad Monitor work live. Returns the Switch button mask
  // currently held back from the game by the overlay (e.g. buttons still held right after closing the menu).
+diff --git a/third_party/fefw-recomp/runtime/include/nxrt/write_watch.h b/third_party/fefw-recomp/runtime/include/nxrt/write_watch.h
+index 409d439..faf1c58 100644
+--- a/third_party/fefw-recomp/runtime/include/nxrt/write_watch.h
++++ b/third_party/fefw-recomp/runtime/include/nxrt/write_watch.h
+@@ -43,6 +43,8 @@ bool page_banned(const Region* r, uint64_t page);
+ void invalidate(Region* r, uint64_t first, uint64_t count);
+ // Owner: appends the pages written by the CPU since the last call (page indices) and clears that record.
+ void take_written(Region* r, std::vector<uint64_t>& out);
++// Owner: drain writes already reported by the tracker after a capture_poll().
++void take_marked_written(Region* r, std::vector<uint64_t>& out);
+ 
+ // ---- submit-time capture (VAMM regions only; the nvn pool mirrors, nvn_gpu_pool.cpp mirror_capture) ----------------------------------
+ // The OS write-watch record of a region has one consumer. With set_capture_owns_vamm(true) that is the capture on the game's submitting
+@@ -53,6 +55,7 @@ bool region_is_vamm(const Region* r);
+ // poll). The pages STAY armed and valid: the caller copies their bytes now and keeps the copy current. A reservation that cannot be queried
+ // (unmapped) drops its armed pages the old way (written, not valid) instead of appending them.
+ void capture_poll(Region* r, std::vector<uint64_t>& out);
++void capture_poll(Region* r, uint64_t first, uint64_t count, std::vector<uint64_t>& out);
+ // Any thread: a page capture_poll returned that the caller does not copy: not armed, not valid, written (as a write fault would leave it).
+ void release_written(Region* r, uint64_t page);
+ // Statistics since the last call (then reset): tracked pages dropped by forget (Map/UnmapPhysicalMemory), reservations capture_poll could
 diff --git a/third_party/fefw-recomp/runtime/src/core/cheats.cpp b/third_party/fefw-recomp/runtime/src/core/cheats.cpp
 index a1343b9..5a9aad9 100644
 --- a/third_party/fefw-recomp/runtime/src/core/cheats.cpp
@@ -826,10 +847,10 @@ index 1ecf888..de952ea 100644
  }
  
 diff --git a/third_party/fefw-recomp/runtime/src/gfx/nvn/nvn_n2den.cpp b/third_party/fefw-recomp/runtime/src/gfx/nvn/nvn_n2den.cpp
-index 44193eb..c1e2c91 100644
+index 44193eb..adc7d38 100644
 --- a/third_party/fefw-recomp/runtime/src/gfx/nvn/nvn_n2den.cpp
 +++ b/third_party/fefw-recomp/runtime/src/gfx/nvn/nvn_n2den.cpp
-@@ -23,13 +23,16 @@
+@@ -23,13 +23,17 @@
  
  #include "nvnhle/embed.h"
  #include "nxrt/abi.h"
@@ -843,14 +864,131 @@ index 44193eb..c1e2c91 100644
  #include "nxrt/nvn.h"
  #include "nxrt/overlay.h"
 +#include "nxrt/play.h"
++#include "nxrt/write_watch.h"
  
  namespace nxrt::nvn::n2den {
  namespace {
-@@ -42,9 +45,12 @@ std::atomic<bool> g_active{false};
+@@ -42,9 +46,128 @@ std::atomic<bool> g_active{false};
  std::mutex g_mu;
  std::unordered_map<std::string, uint64_t> g_addresses;  // name -> thunk address
  size_t g_next_slot = 0;
 +std::atomic<size_t> g_present_slot{kSlots};
++
++namespace watch = mem::ww;
++constexpr uint64_t kTrackedPage = 4096;
++constexpr uint64_t kMaxTrackedPool = 64ull << 20;
++enum class PageState : uint8_t { Clean, Dirty, Untracked };
++
++struct TrackedPool {
++    std::unique_ptr<watch::Region, decltype(&watch::region_destroy)> region{nullptr,
++                                                                        watch::region_destroy};
++    uint64_t base{};
++    std::vector<PageState> pages;
++    std::vector<uint64_t> written;
++
++    std::pair<uint64_t, uint64_t> range(uint64_t address, uint64_t size) const {
++        const uint64_t end = base + pages.size() * kTrackedPage;
++        if (size == 0 || address >= end) return {0, 0};
++        if (address < base) {
++            const uint64_t outside = base - address;
++            if (size <= outside) return {0, 0};
++            address = base;
++            size -= outside;
++        }
++        const uint64_t first = address - base;
++        const uint64_t last = first + std::min(size, end - address);
++        return {first / kTrackedPage, (last + kTrackedPage - 1) / kTrackedPage};
++    }
++
++    void poll(uint64_t first, uint64_t last) {
++        written.clear();
++        watch::capture_poll(region.get(), first, last - first, written);
++        for (const auto page : written) {
++            if (pages[page] == PageState::Clean) pages[page] = PageState::Dirty;
++        }
++        written.clear();
++        // Mapping changes or a failed query leave the affected pages unarmed.
++        watch::take_marked_written(region.get(), written);
++        for (const auto page : written) pages[page] = PageState::Untracked;
++    }
++};
++
++std::mutex g_watch_mu;
++std::unordered_map<uint64_t, TrackedPool> g_watched_pools;
++uint64_t g_next_watch = 1;
++
++uint64_t TrackReadOnlyPool(void*, uint64_t address, uint64_t size) {
++    const uint64_t alias = mem::alias_base();
++    if (address < alias || address - alias >= mem::kAliasSize ||
++        size > mem::kAliasSize - (address - alias) || size == 0 ||
++        size > kMaxTrackedPool || address % kTrackedPage != 0) return 0;
++    const uint64_t count = (size + kTrackedPage - 1) / kTrackedPage;
++    const uint64_t end = address + count * kTrackedPage;
++    std::lock_guard lock{g_watch_mu};
++    // Windows resets the write record when it is read. Never give two watches the same pages.
++    for (const auto& [id, pool] : g_watched_pools) {
++        if (pool.base < end && address < pool.base + pool.pages.size() * kTrackedPage) return 0;
++    }
++    TrackedPool pool;
++    pool.region.reset(watch::region_create(address, size));
++    if (!pool.region || !watch::region_is_vamm(pool.region.get()) ||
++        !watch::arm(pool.region.get(), 0, count)) return 0;
++    pool.base = address;
++    pool.pages.resize(static_cast<size_t>(count), PageState::Clean);
++    const auto id = g_next_watch++;
++    g_watched_pools.emplace(id, std::move(pool));
++    return id;
++}
++
++void UntrackPool(void*, uint64_t id) {
++    std::lock_guard lock{g_watch_mu};
++    g_watched_pools.erase(id);
++}
++
++void ArmPool(void*, uint64_t id, uint64_t address, uint64_t size) {
++    std::lock_guard lock{g_watch_mu};
++    const auto it = g_watched_pools.find(id);
++    if (it == g_watched_pools.end()) return;
++    auto& pool = it->second;
++    const auto [first, last] = pool.range(address, size);
++    if (first == last) return;
++    const bool armed = watch::arm(pool.region.get(), first, last - first);
++    std::fill(pool.pages.begin() + first, pool.pages.begin() + last,
++              armed ? PageState::Clean : PageState::Untracked);
++}
++
++bool PoolHasWrites(void*, uint64_t id, uint64_t address, uint64_t size) {
++    std::lock_guard lock{g_watch_mu};
++    const auto it = g_watched_pools.find(id);
++    if (it == g_watched_pools.end()) return true;
++    auto& pool = it->second;
++    const auto [first, last] = pool.range(address, size);
++    pool.poll(first, last);
++    return std::any_of(pool.pages.begin() + first, pool.pages.begin() + last,
++                       [](PageState page) { return page != PageState::Clean; });
++}
++
++void TakePoolWrites(void*, uint64_t id, uint64_t address, uint64_t size,
++                    N2denNvnhle::HostCallbacks::WrittenRun emit, void* output) {
++    std::lock_guard lock{g_watch_mu};
++    const auto it = g_watched_pools.find(id);
++    if (it == g_watched_pools.end()) return;
++    auto& pool = it->second;
++    const auto [first, last] = pool.range(address, size);
++    pool.poll(first, last);
++    for (uint64_t page = first; page < last;) {
++        if (pool.pages[page] == PageState::Clean) {
++            ++page;
++            continue;
++        }
++        const uint64_t begin = page;
++        do {
++            if (pool.pages[page] == PageState::Dirty) pool.pages[page] = PageState::Clean;
++            ++page;
++        } while (page < last && pool.pages[page] != PageState::Clean);
++        emit(output, pool.base + begin * kTrackedPage, pool.base + page * kTrackedPage);
++    }
++}
  
  template <size_t I>
  void Trampoline(::Ctx* c) {
@@ -859,7 +997,7 @@ index 44193eb..c1e2c91 100644
      N2denNvnhle::GuestRegisters r;
      static_assert(sizeof(r.x) == sizeof(c->x) && sizeof(r.v) == sizeof(c->v));
      std::memcpy(r.x, c->x, sizeof(r.x));
-@@ -75,6 +81,8 @@ uint64_t Resolve(const char* name) {
+@@ -75,6 +198,8 @@ uint64_t Resolve(const char* name) {
          return 0;
      }
      const size_t slot = g_next_slot++;
@@ -868,7 +1006,7 @@ index 44193eb..c1e2c91 100644
      g_ids[slot].store(id, std::memory_order_relaxed);
      const std::string thunk_name = std::string{"n2den/"} + name;
      const uint64_t address = hle_register(thunk_name.c_str(), g_table[slot]);
-@@ -132,8 +140,19 @@ void ApplyConfiguredSettings() {
+@@ -132,8 +257,19 @@ void ApplyConfiguredSettings() {
          if (!known) NXLOG_W("n2den", "[nvnhle] %s = %s is not one of its values: NVN-HLE's default", m.ini, v.c_str());
      }
      // The DLSS model is read once, from the environment (nvn_dlss.cpp Preset): default K, "default" = the driver's choice
@@ -888,13 +1026,22 @@ index 44193eb..c1e2c91 100644
  }
 
  // The play overlay over n2den's frames (n2den's replay thread).
-@@ -182,15 +201,24 @@ bool start(const StartDesc& desc, std::string* error) {
+@@ -182,15 +318,33 @@ bool start(const StartDesc& desc, std::string* error) {
      info.host.guest_clock_ticks = ClockTicks;
      info.host.guest_time_ns = TimeNs;
      info.host.sleep_guest_ns = SleepNs;
 +    info.host.on_guest_frame = [](void*) { diag_frame_tick(); };
      info.host.map_view = MapView;
      info.host.unmap_view = UnmapView;
++    if (desc.program_id == 0x0400FF500E34A001ull &&
++        config_get_bool("nvnhle", "read_only_mirrors", true)) {
++        info.host.track_read_only_pool = TrackReadOnlyPool;
++        info.host.untrack_pool = UntrackPool;
++        info.host.arm_pool = ArmPool;
++        info.host.take_pool_writes = TakePoolWrites;
++        info.host.pool_has_writes = PoolHasWrites;
++        NXLOG_I(kTag, "Using VAMM CPU write tracking for read-only GPU buffers");
++    }
      std::string err;
      ApplyConfiguredSettings();
 +    if (desc.program_id == 0x0400FF500E34A001ull &&
@@ -913,6 +1060,15 @@ index 44193eb..c1e2c91 100644
      g_active.store(true, std::memory_order_release);
      set_proc_resolver(&Resolve);
      NXLOG_I(kTag, "n2den NVN-HLE started: %zu NVN functions, %ux%u", N2denNvnhle::FunctionCount(), desc.width, desc.height);
+@@ -204,6 +358,8 @@ void stop() {
+     if (!g_active.exchange(false)) return;
+     set_proc_resolver(nullptr);
+     N2denNvnhle::Stop();
++    std::lock_guard lock{g_watch_mu};
++    g_watched_pools.clear();
+ }
+ 
+ bool active() { return g_active.load(std::memory_order_acquire); }
 diff --git a/third_party/fefw-recomp/runtime/src/gfx/play/pad_map.cpp b/third_party/fefw-recomp/runtime/src/gfx/play/pad_map.cpp
 index c29be91..7b0db89 100644
 --- a/third_party/fefw-recomp/runtime/src/gfx/play/pad_map.cpp
@@ -1934,6 +2090,99 @@ index 7236eb4..8a31b6d 100644
              if (n != s.names[i]) changed = true;
              any |= !n.empty();
              s.names[i] = std::move(n);
+diff --git a/third_party/fefw-recomp/runtime/src/mem/write_watch.cpp b/third_party/fefw-recomp/runtime/src/mem/write_watch.cpp
+index 1fbb781..702359e 100644
+--- a/third_party/fefw-recomp/runtime/src/mem/write_watch.cpp
++++ b/third_party/fefw-recomp/runtime/src/mem/write_watch.cpp
+@@ -743,22 +743,32 @@ void set_capture_owns_vamm(bool on) { g_capture_owns_vamm.store(on); }
+ bool region_is_vamm(const Region* r) { return r && r->vamm; }
+ 
+ void capture_poll(Region* r, std::vector<uint64_t>& out) {
+-    if (!r || !r->vamm) return;
++    if (r) capture_poll(r, 0, r->npages, out);
++}
++
++void capture_poll(Region* r, uint64_t first, uint64_t length, std::vector<uint64_t>& out) {
++    if (!r || !r->vamm || length == 0 || first >= r->npages) return;
++    const uint64_t last = first + std::min(length, r->npages - first);
++    const bool whole = first == 0 && last == r->npages;
+     static thread_local std::vector<PVOID> addrs(4096);
+     ExclusiveLock lk(r);
+     if (r->armed_lo > r->armed_hi || r->nwords == 0) return;
+-    uint64_t w_first = r->armed_lo;
+-    const uint64_t w_cap = std::min(r->armed_hi, r->nwords - 1);
++    uint64_t w_first = std::max(r->armed_lo, first >> 6);
++    const uint64_t w_cap = std::min(r->armed_hi, (last - 1) >> 6);
+     while (w_first <= w_cap && !r->prot[w_first].load(std::memory_order_relaxed)) ++w_first;
+     if (w_first > w_cap) {
+-        r->armed_lo = UINT64_MAX;
+-        r->armed_hi = 0;
++        if (whole) {
++            r->armed_lo = UINT64_MAX;
++            r->armed_hi = 0;
++        }
+         return;
+     }
+     uint64_t w_last = w_cap;
+     while (w_last > w_first && !r->prot[w_last].load(std::memory_order_relaxed)) --w_last;
+-    r->armed_lo = w_first;
+-    r->armed_hi = w_last;
++    if (whole) {
++        r->armed_lo = w_first;
++        r->armed_hi = w_last;
++    }
+ 
+     // Coalesce armed words across gaps <= 1 word (256 KiB) so GetWriteWatch skips dead holes between armed slices.
+     constexpr uint64_t kMaxGapWords = 1;
+@@ -774,8 +784,8 @@ void capture_poll(Region* r, std::vector<uint64_t>& out) {
+             if (nb) { w1 = w; last_bits = nb; gap = 0; }
+             else if (++gap > kMaxGapWords) break;
+         }
+-        const uint64_t p_lo = w0 * 64 + static_cast<uint64_t>(std::countr_zero(first_bits));
+-        const uint64_t p_hi = std::min<uint64_t>(r->npages, w1 * 64 + (64 - static_cast<uint64_t>(std::countl_zero(last_bits))));
++        const uint64_t p_lo = std::max(first, w0 * 64 + static_cast<uint64_t>(std::countr_zero(first_bits)));
++        const uint64_t p_hi = std::min(last, w1 * 64 + (64 - static_cast<uint64_t>(std::countl_zero(last_bits))));
+         uint64_t span_lo = r->base + p_lo * kPage;
+         const uint64_t span_hi = r->base + p_hi * kPage;
+         while (span_lo < span_hi) {
+@@ -798,10 +808,11 @@ void capture_poll(Region* r, std::vector<uint64_t>& out) {
+     }
+     if (span_ok) return;
+     // Fallback: one query per 64 KiB reservation when alias window is not a single reservation (e.g. unit tests)
+-    const uint64_t end = r->base + r->npages * kPage;
+-    uint64_t g = r->base & ~(kGranuleBytes - 1);
++    const uint64_t start = r->base + first * kPage;
++    const uint64_t end = r->base + last * kPage;
++    uint64_t g = start & ~(kGranuleBytes - 1);
+     while (g < end) {
+-        const uint64_t lo = std::max(g, r->base), hi = std::min(g + kGranuleBytes, end);
++        const uint64_t lo = std::max(g, start), hi = std::min(g + kGranuleBytes, end);
+         const uint64_t p0 = (lo - r->base) / kPage, p1 = (hi - r->base) / kPage;   // pages [p0, p1) of the region
+         bool armed = false;
+         for (uint64_t w = p0 >> 6; w <= (p1 - 1) >> 6 && !armed; ++w) {
+@@ -812,8 +823,8 @@ void capture_poll(Region* r, std::vector<uint64_t>& out) {
+         }
+         if (!armed) {   // skip ahead to the granule of the next armed page
+             uint64_t q = p1;
+-            while (q < r->npages && !r->prot[q >> 6].load(std::memory_order_relaxed)) q = (q | 63) + 1;
+-            if (q >= r->npages) break;
++            while (q < last && !r->prot[q >> 6].load(std::memory_order_relaxed)) q = (q | 63) + 1;
++            if (q >= last) break;
+             g = std::max(g + kGranuleBytes, (r->base + q * kPage) & ~(kGranuleBytes - 1));
+             continue;
+         }
+@@ -851,6 +862,11 @@ void release_written(Region* r, uint64_t pg) {
+ void take_written(Region* r, std::vector<uint64_t>& out) {
+     if (!r) return;
+     if (r->vamm && !g_capture_owns_vamm.load(std::memory_order_relaxed)) poll_write_watch(r);
++    take_marked_written(r, out);
++}
++
++void take_marked_written(Region* r, std::vector<uint64_t>& out) {
++    if (!r) return;
+     for (uint64_t w = 0; w < r->nwords; ++w) {
+         if (!r->written[w].load(std::memory_order_relaxed)) continue;
+         uint64_t v = r->written[w].exchange(0, std::memory_order_acq_rel);
 diff --git a/third_party/fefw-recomp/runtime/src/services/fs_romfs.cpp b/third_party/fefw-recomp/runtime/src/services/fs_romfs.cpp
 index 967787d..e3712fd 100644
 --- a/third_party/fefw-recomp/runtime/src/services/fs_romfs.cpp

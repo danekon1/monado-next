@@ -93,7 +93,9 @@ if ((Test-Path -LiteralPath $sitesMarker -PathType Leaf) -and (Test-Path -Litera
 }
 $environment['NXRT_MONADO_PROMPT_DEVICE'] = Join-Path $runDirectory 'monado-data/prompt-device.txt'
 $null = New-Item -ItemType Directory -Path (Split-Path -Parent $environment['NXRT_MONADO_PROMPT_DEVICE']) -Force
-$python = Join-Path $root '.local/xcde-baseline/tools/python/python.exe'
+$bundle = $env:MONADO_NEXT_BASELINE_DIR
+if (!$bundle) { $bundle = Join-Path $root '.local/xcde-baseline' }
+$python = Join-Path $bundle 'tools/python/python.exe'
 if (Test-Path -LiteralPath $python -PathType Leaf) {
     foreach ($volume in 'base','upgrade') {
         # Windows PowerShell 5.1 can treat redirected native stderr as a terminating error.

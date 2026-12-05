@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #requires -Version 5.1
-param([string]$Directory = (Join-Path $PSScriptRoot '../.local/xcde-baseline'))
+param([string]$Directory = $env:MONADO_NEXT_BASELINE_DIR)
 
 $ErrorActionPreference = 'Stop'
+if (!$Directory) { $Directory = Join-Path $PSScriptRoot '../.local/xcde-baseline' }
 $target = [IO.Path]::GetFullPath($Directory)
 if (Test-Path -LiteralPath "$target/engine/xcde_setup.py" -PathType Leaf) {
     return
