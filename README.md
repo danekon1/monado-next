@@ -10,7 +10,7 @@ Monado Next is an unofficial Windows PC launcher and recompiler for *Xenoblade C
 
 **[Download the latest Windows release](https://github.com/danekon1/monado-next/releases/latest)**
 
-[Try the v0.1.6 public preview](https://github.com/danekon1/monado-next/releases/tag/v0.1.6) for Geometry compatibility and experimental frame generation.
+[What's new in v0.1.6](https://github.com/danekon1/monado-next/releases/tag/v0.1.6)
 
 ## What you can do now
 
@@ -33,7 +33,7 @@ Monado Next is an unofficial Windows PC launcher and recompiler for *Xenoblade C
 
 You'll need .NET Framework 4.8 and a Vulkan-capable graphics driver. If you already built the game with an earlier Monado Next release, select the same installation folder. The launcher updates the runtime on the next play and keeps your game data, settings, and saves.
 
-Download v0.1.5 manually if you're coming from an older release. After that, keep opening **Monado Next.exe** from the folder you extracted. It opens the installed update automatically.
+If you're using v0.1.5 or later, open **Monado Next.exe** and look for an update button. For earlier versions, download the latest Windows ZIP and select your existing installation folder.
 
 ## What’s next
 
