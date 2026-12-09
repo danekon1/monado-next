@@ -22,19 +22,17 @@ The standalone launcher checks GitHub's latest published stable release. Keep th
 
 ## Rebuild the runtime
 
-The matching runtime source comprises [Duck912's pinned source tree](https://github.com/Duck912/xcde-ns2-recomp/tree/27403b72675140b34f3cfb677200f8852ee01529), this repository's [interface runtime patch](../patches/interface-runtime.patch), and the [n2den source archive](https://github.com/Duck912/xcde-ns2-recomp/releases/tag/v0.1.0) from the same upstream release. The n2den distribution identifies source commit `5afc024b6f1dc1f4e78734988c5adfb591f0948a`. Its source archive contains `src/nvnhle/make_dist.sh` and the code for the static dependencies.
+The runtime uses [Duck912's pinned XC:DE host source](https://github.com/Duck912/xcde-ns2-recomp/tree/27403b72675140b34f3cfb677200f8852ee01529), this repository's [interface runtime patch](../patches/interface-runtime.patch), and the upstream NVN-HLE **0.5.1** static library. Its matching [n2den source archive](https://github.com/Duck912/xcde-ns2-recomp/releases/download/v0.1.4/n2den-nvnhle-src-0.5.1.zip) identifies commit `1c423ef737c370f11a0e8a1dc1969210108da977` and includes the static dependencies and `src/nvnhle/make_dist.sh`. The two renderer patches in `patches/` are retained for rebuilding v0.1.5.
 
-Clone the pinned upstream tree into `.local/runtime-interface-src` and apply the interface patch. Preserve the upstream n2den distribution's source and license notices in `.local/renderer-dist`. Extract the pinned n2den source archive and apply the [upscaling](../patches/n2den-xcde-upscale.patch) and [buffer mirror](../patches/n2den-buffer-mirrors.patch) patches in that order. Build the patched library with CMake, Ninja, `clang-cl`, `llvm-lib` and [Khronos glslang](https://github.com/KhronosGroup/glslang/releases/tag/16.6.0) from a Visual Studio x64 developer PowerShell.
+Clone the pinned host source into `.local/runtime-interface-src`. For NVN-HLE, use the following verified distribution, including its `SOURCE.txt` and licences, or build the linked source archive using its `make_dist.sh`.
 
 ```powershell
-$renderer = 'D:/Builds/n2den-nvnhle-src-0.1.0'
-$glslang = 'D:/Builds/glslang/bin/glslang.exe'
-$rendererPatch = (Resolve-Path './patches/n2den-xcde-upscale.patch').ProviderPath
-git -C $renderer apply --no-index $rendererPatch
-$bufferPatch = (Resolve-Path './patches/n2den-buffer-mirrors.patch').ProviderPath
-git -C $renderer apply --no-index $bufferPatch
-./tools/Build-NvnRenderer.ps1 -SourceDirectory $renderer -BuildDirectory 'D:/Builds/n2den-build' `
-    -BundleDirectory '.local/renderer-dist' -GlslangValidator $glslang
+$zip = '.local/n2den-nvnhle-0.5.1-windows-x64.zip'
+Invoke-WebRequest 'https://github.com/Duck912/xcde-ns2-recomp/releases/download/v0.1.4/n2den-nvnhle-0.5.1-windows-x64.zip' -OutFile $zip
+if ((Get-FileHash $zip).Hash -ne 'c18c37c9f1c6315010a9a08e3c841db66ab7ab345ffc740f836442a13d0030bd') {
+    throw 'Unexpected renderer archive SHA-256.'
+}
+Expand-Archive $zip '.local/renderer-051'
 ```
 
 Run `./tools/Get-Baseline.ps1` to stage the recompiler headers. The pinned runtime source also supports static libvpx 1.16.0, libvorbis 1.3.7 and libogg 1.3.6, staged with the vcpkg `x64-windows-static` triplet. See the upstream tree for other build dependencies and notices.
@@ -49,7 +47,7 @@ git -C $source checkout 27403b72675140b34f3cfb677200f8852ee01529
 git -C $source apply "$root/patches/interface-runtime.patch"
 cmake -S "$source/xc2/release" -B "$root/.local/runtime-build" -G Ninja `
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_C_COMPILER=clang-cl `
-    -DNXRT_ASTC2BC7=OFF "-DNXRT_N2DEN_DIST=$root/.local/renderer-dist" `
+    -DNXRT_ASTC2BC7=OFF "-DNXRT_N2DEN_DIST=$root/.local/renderer-051" `
     "-DNXRT_RECOMP_INCLUDE=$root/.local/xcde-baseline/third_party/nxrecomp/recomp/include" `
     "-DNXRT_LIBVPX_ROOT=$codecs" "-DNXRT_VORBIS_ROOT=$codecs"
 cmake --build "$root/.local/runtime-build" --target xc2_rt --parallel

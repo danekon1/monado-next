@@ -3,6 +3,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$RuntimeDll,
+    [string]$RendererDist,
+    [string]$RuntimeSource,
     [switch]$UploadDraft,
     [string]$GitHubCli = 'gh'
 )
@@ -30,7 +32,7 @@ if ($UploadDraft) {
 }
 
 $runtime = (Resolve-Path -LiteralPath $RuntimeDll).ProviderPath
-& "$PSScriptRoot/Package-Launcher.ps1" -RuntimeDll $runtime | Out-Host
+& "$PSScriptRoot/Package-Launcher.ps1" -RuntimeDll $runtime -RendererDist $RendererDist -RuntimeSource $RuntimeSource | Out-Host
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $zip = Join-Path $root "dist/Monado-Next-$version-Windows-x64.zip"
 $archive = [IO.Compression.ZipFile]::OpenRead($zip)
@@ -38,8 +40,8 @@ try {
     $paths = $archive.Entries.FullName
     foreach ($required in 'Monado Next.exe','VERSION','LICENSE','recomplauncher.json',
         'runtime/xc2_rt.dll','runtime/THIRD_PARTY_NOTICES.md','runtime/MODIFICATIONS.md',
-        'runtime/NVNHLE_SOURCE.txt','patches/interface-runtime.patch','patches/n2den-xcde-upscale.patch',
-        'patches/n2den-buffer-mirrors.patch','config/sites-main.txt','tools/Build-NvnRenderer.ps1',
+        'runtime/NVNHLE_SOURCE.txt','runtime/NVNHLE_LICENSE.txt','patches/interface-runtime.patch',
+        'config/sites-main.txt','tools/Build-NvnRenderer.ps1',
         'docs/monado-next-logo.png','docs/monado-next-wordmark.png','docs/RELEASING.md',
         'tools/Build-Game.ps1','tools/Sync-MonadoRuntime.ps1','tools/prompt_atlases.py') {
         if ($required -notin $paths) { throw "Release archive is missing $required." }

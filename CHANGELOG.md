@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.1.6
+
+- Update NVN-HLE to 0.5.1 for the upstream read-only terrain image fix, reduced grass-pass buffer copies, and pipeline preparation improvements.
+- Keep the faster final upscale when NVIDIA DLSS Super Resolution is selected, using the new renderer's supported FSR 1 path after DLSS.
+- Add an opt-in geometry compatibility mode for stretched or missing models. It uses more VRAM and cleared the reproduced Corridor of Silence corruption on the RTX 5080 test PC.
+- Add opt-in experimental AMD FSR 3.1 2× frame generation for displays set to 120 Hz or higher. The game uses its usual 60 FPS timing.
+- Include configured graphics options and separate rendered and generated frame measurements in diagnostic reports.
+
 ## v0.1.5
 
 - Reuse read-only GPU buffers across rendering passes and batch updates to reduce repeated uploads in demanding scenes.

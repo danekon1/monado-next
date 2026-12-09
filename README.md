@@ -10,11 +10,15 @@ Monado Next is an unofficial Windows PC launcher and recompiler for *Xenoblade C
 
 **[Download the latest Windows release](https://github.com/danekon1/monado-next/releases/latest)**
 
+[Try the v0.1.6 public preview](https://github.com/danekon1/monado-next/releases/tag/v0.1.6) for Geometry compatibility and experimental frame generation.
+
 ## What you can do now
 
 - **Set up from one screen.** Choose your game dump and an install folder. The launcher checks the file, downloads the tools it needs, and builds the game on your PC.
 - **Tune the graphics.** Pick a Low, Medium, High, or Ultra preset in the launcher or the in-game **F1** menu. Adjust resolution, texture filtering, and motion blur individually, and enable DLSS Super Resolution on supported NVIDIA RTX cards. Graphics changes apply when you restart the game.
-- **Reduce frame drops.** The renderer reuses GPU buffers across passes to cut repeated copies. The game targets 60 FPS, and **Reduced effects** can help in demanding scenes.
+- **Reduce frame drops.** The Vulkan renderer prepares known shaders at startup and cuts buffer copies in grass-heavy scenes. The game targets 60 FPS, and **Reduced effects** can help in demanding scenes.
+- **Recover stretched or missing models.** Try **Graphics → Advanced graphics → Geometry compatibility** and restart. It uses more graphics memory, so it starts off.
+- **Try 2× frame generation.** Enable **AMD FSR 3.1 2× (Experimental)** under **Graphics → Frame generation** and restart. A display set to 120 Hz or higher can show an extra frame between rendered frames. It works best when the game already runs near 60 FPS.
 - **Update in the launcher.** The standalone launcher checks GitHub on startup and shows **Update to [version]** when a new release is available. Confirm to download, verify, and restart into the update.
 - **See familiar button prompts.** Pick Nintendo Switch, Xbox, PlayStation, or keyboard icons. The F1 guide follows your input during play, and shared in-game prompts update at the next launch.
 - **Try mods and cheats.** Import compatible mods and cheats, or open **F1 → Cheats** for built-in combat, progression, loot, and exploration options. Use **Mods & cheats → Rebuild game** to make the newest built-in cheats available in an existing installation.
@@ -36,7 +40,7 @@ Download v0.1.5 manually if you're coming from an older release. After that, kee
 The local build has reached the opening battle. The next milestones focus on making it easier to install, play, and troubleshoot across more PCs.
 
 - **Playthrough and save verification.** Test the main story and *Future Connected*, including quitting, reloading, and restoring saves.
-- **Higher frame rates.** Work toward a stable 120 FPS option, then explore higher caps and an uncapped mode. Each mode needs to preserve game speed, animation timing, and audio sync through combat, loading screens, and cutscenes.
+- **Higher native frame rates.** Work toward native 120 FPS, higher caps, and an uncapped mode while preserving game speed, animation timing, and audio sync.
 - **More hardware testing.** Improve prompt switching and test more physical controllers and AMD, Intel, and NVIDIA graphics hardware.
 - **Easier troubleshooting.** Add a graphics reset option for the next launch and a shareable diagnostic report.
 - **RecompLauncher catalogue support.** The ZIP already includes setup, launch, and settings integration. The next step is verifying a clean install and update through the client as a separate Monado Next entry.

@@ -690,10 +690,14 @@ namespace MonadoNext
                     ? "Let the game choose when to upscale. It can use NVIDIA DLSS on this installation."
                     : "Let the game choose when to upscale. It uses FSR 1 when NVIDIA DLSS is unavailable."),
                 Choice("dlss", "NVIDIA DLSS Super Resolution", hasDlss
-                    ? "Reconstructs detail from past frames. Uses faster scaling for the game's second upscale."
+                    ? "Reconstructs detail from previous frames on RTX GPUs."
                     : "Requires a GeForce RTX GPU and the optional NVIDIA DLSS download under Installation."),
                 Choice("fsr1", "AMD FSR 1", "Upscales each frame on its own and works across GPU brands. Fine details can shimmer in motion."),
                 Choice("off", "Basic scaling", "Resizes the image without DLSS or FSR sharpening. It can look softer at low internal resolutions."));
+            var frameGeneration = GraphicsRow(panel, "Frame generation", ini.Get("nvnhle", "frame_generation", "off"),
+                Choice("off", "Off (default)", "Shows the frames the game renders, up to its standard 60 FPS target."),
+                Choice("fsr3", "AMD FSR 3.1 2× (Experimental)",
+                    "Adds a display frame between game frames on a monitor set to 120 Hz or higher. Best when the game already runs near 60 FPS. Restart to apply."));
 
             var details = new StackPanel { Margin = new Thickness(0, 6, 0, 1) };
             panel.Children.Add(new Expander {
@@ -710,6 +714,9 @@ namespace MonadoNext
             var effects = GraphicsRow(details, "Effects detail", ini.Get("nvnhle", "effects_quality", "game"),
                 Choice("game", "Game default", "Keep the game's shadow and reflection effects."),
                 Choice("reduced", "Reduced effects", "Use a lighter shadow mask and turn off screen-space reflections to help busy scenes."));
+            var geometry = GraphicsRow(details, "Geometry compatibility", ini.Get("nvnhle", "geometry_compatibility", "off"),
+                Choice("off", "Off (default)", "Use the standard renderer memory path."),
+                Choice("on", "On", "Try this if models stretch across the screen or disappear. It can use several GB more graphics memory. Restart to apply."));
             var anisotropy = GraphicsRow(details, "Anisotropic filtering", ini.Get("nvnhle", "anisotropy", "X16"),
                 Choice("Default", "Game default", "Keep the game's own texture filtering."),
                 Choice("Automatic", "Automatic", "Let the renderer choose the texture filtering boost."),
@@ -768,7 +775,7 @@ namespace MonadoNext
             upscaler.SelectionChanged += (sender, e) => refreshModel();
             refreshModel();
             bool edited = false;
-            foreach (var box in new[] { resolution, window, upscaler, sceneResolution, motionBlur, effects, anisotropy, sync, scale, model })
+            foreach (var box in new[] { resolution, window, upscaler, frameGeneration, sceneResolution, motionBlur, effects, geometry, anisotropy, sync, scale, model })
                 box.SelectionChanged += (sender, e) => edited = true;
             refreshSharedSettings = () => { if (!edited && !version.Equals(readVersion())) ShowPage(1); };
             panel.Children.Add(Buttons(Action("Save graphics settings", () => {
@@ -785,10 +792,12 @@ namespace MonadoNext
                 config.Set("nvnhle", "scene_resolution", (string)sceneResolution.SelectedValue);
                 config.Set("nvnhle", "motion_blur", (string)motionBlur.SelectedValue);
                 config.Set("nvnhle", "effects_quality", (string)effects.SelectedValue);
+                config.Set("nvnhle", "geometry_compatibility", (string)geometry.SelectedValue);
                 config.Set("nvnhle", "anisotropy", (string)anisotropy.SelectedValue);
                 config.Set("nvnhle", "vsync", (string)sync.SelectedValue);
                 config.Set("nvnhle", "window_filter", (string)scale.SelectedValue);
                 config.Set("nvnhle", "upscaler", (string)upscaler.SelectedValue);
+                config.Set("nvnhle", "frame_generation", (string)frameGeneration.SelectedValue);
                 config.Set("nvnhle", "dlss_model", (string)model.SelectedValue);
                 config.Save();
                 var gameControls = new Ini(runtime.RunPath("controls.ini"));
@@ -1051,12 +1060,21 @@ namespace MonadoNext
         {
             var dialog = new SaveFileDialog { Filter = "Text report|*.txt", FileName = "Monado Next diagnostic.txt" };
             if (dialog.ShowDialog(this) != true) return;
-            string tail = LocalFiles.Tail(runtime.RunPath("user", "log", "eden_log.txt"), 128000);
-            string relevant = string.Join("\n", tail.Split('\n').Where(s => Regex.IsMatch(s,
-                "error|warn|last 600 presents|Vulkan|DLSS", RegexOptions.IgnoreCase)).TakeLastCompatible(80));
+            var ini = new Ini(runtime.RunPath("nxrt.ini"));
+            string resolution = ini.Get("am", "resolution", "game default");
+            var settings = new[] { "upscaler", "scene_resolution", "effects_quality", "geometry_compatibility", "vsync", "frame_generation" }
+                .Select(key => key + "=" + ini.Get("nvnhle", key, "default"));
+            string tail = LocalFiles.Tail(runtime.RunPath("user", "log", "eden_log.txt"), 512000);
+            var lines = tail.Split('\n');
+            var frameStats = lines.Where(s => Regex.IsMatch(s,
+                @"last 600 presents|\[nvn\] fg: presents|device.?lost", RegexOptions.IgnoreCase)).TakeLastCompatible(36);
+            var warnings = lines.Where(s => Regex.IsMatch(s,
+                "error|warn", RegexOptions.IgnoreCase)).TakeLastCompatible(48);
+            string relevant = string.Join("\n", frameStats.Concat(warnings).Distinct());
             foreach (var personal in new[] { runtime.Options.Install, runtime.Options.Dump, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) })
                 if (!string.IsNullOrWhiteSpace(personal)) relevant = Regex.Replace(relevant, Regex.Escape(personal), "<local path>", RegexOptions.IgnoreCase);
-            LocalFiles.Write(dialog.FileName, "Monado Next " + Program.ReleaseVersion + "\r\n" + runtime.Metrics() + "\r\n" + relevant);
+            LocalFiles.Write(dialog.FileName, "Monado Next " + Program.ReleaseVersion + "\r\n" + runtime.Metrics() +
+                "\r\nConfigured resolution=" + resolution + ", " + string.Join(", ", settings) + "\r\n" + relevant);
             Report("Diagnostic report saved locally.");
         }
 

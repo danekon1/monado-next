@@ -64,6 +64,19 @@
       "defaults": { "nvnhle/upscaler": "console" }
     },
     {
+      "id": "frame_generation",
+      "label": "Frame generation",
+      "group": "Graphics",
+      "in": "graphics",
+      "advanced": true,
+      "help": "FSR 3.1 adds a display frame between game frames on displays set to 120 Hz or higher. Restart the game to apply.",
+      "choices": [
+        { "label": "Off", "set": { "nvnhle/frame_generation": "off" } },
+        { "label": "AMD FSR 3.1 2× (Experimental)", "set": { "nvnhle/frame_generation": "fsr3" } }
+      ],
+      "defaults": { "nvnhle/frame_generation": "off" }
+    },
+    {
       "id": "internal_resolution",
       "label": "Internal resolution",
       "group": "Graphics",
@@ -118,6 +131,19 @@
         { "label": "Reduced effects", "set": { "nvnhle/effects_quality": "reduced" } }
       ],
       "defaults": { "nvnhle/effects_quality": "game" }
+    },
+    {
+      "id": "geometry_compatibility",
+      "label": "Geometry compatibility",
+      "group": "Graphics",
+      "in": "graphics",
+      "advanced": true,
+      "help": "Try this for stretched or missing models. It can use several GB more graphics memory. Restart to apply.",
+      "choices": [
+        { "label": "Off (default)", "set": { "nvnhle/geometry_compatibility": "off" } },
+        { "label": "On", "set": { "nvnhle/geometry_compatibility": "on" } }
+      ],
+      "defaults": { "nvnhle/geometry_compatibility": "off" }
     },
     {
       "id": "prompts",
