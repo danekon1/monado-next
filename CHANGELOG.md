@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.1.7
+
+- Add NVIDIA DLSS Frame Generation at 2×, 3× and 4× on supported GPUs. AMD FSR 3.1 offers 2×, including with Basic scaling. The game keeps its 60 FPS target.
+- Capture the scene before the HUD for both generators. Pause interpolation when the matching image is missing, F1 is open or video memory runs low.
+- Automatically protect against stretched geometry when the active GPU has enough video memory. Remove the manual switch from the launcher, F1 and RecompLauncher.
+- Correct unwanted sharpening in Basic scaling, speed up the final resize after automatic DLSS and skip unnecessary texture cache sorting.
+- Keep Save changes visible while scrolling and prompt before leaving unsaved changes. Show guidance for incompatible graphics options and include frame generation in diagnostic reports.
+
+See [setup and hardware requirements](docs/releases/v0.1.7.md) and [gameplay measurements](docs/FRAME-RATE.md#v017-gameplay-checks).
+
 ## v0.1.6
 
 - Update NVN-HLE to 0.5.1 for the upstream read-only terrain image fix, reduced grass-pass buffer copies, and pipeline preparation improvements.

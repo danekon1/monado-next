@@ -135,3 +135,45 @@ An independent public save reproduced stretched geometry in Corridor of Silence 
 Both rows use a ten-second sample from the same save. Near the test scene, reported device-memory use was about 3.2 GiB with host imports and 8.0 GiB with device-local copies. **Geometry compatibility** starts off because of that cost. Its performance on the reported RTX 4060 Ti and the original Ragrinar Canyon Path route remain open.
 
 With Geometry compatibility and FSR 3.1 enabled, the RTX 5080 handed 600 rendered and 600 generated frames to presentation in about ten seconds in consecutive warm samples. The display was set to 180 Hz. Frame generation produced fewer frames during loading transitions. Game timing uses the standard 60 FPS target. These are renderer measurements for the sampled scene.
+
+## HUD separation and frame pacing preview
+
+The RTX 5080 ran a late-game save in Corridor of Silence with a 1080p game output target, a 2560 × 1440 borderless window at 180 Hz, Reduced effects, and Geometry compatibility. A warm 19-second window included two camera pans. Automatic upscaling used DLSS Super Resolution in both builds. The preview used FSR 1 for the game's final upscale after DLSS.
+
+| Build | Frame generation | Average game FPS | 99th-percentile game frame time |
+| --- | --- | ---: | ---: |
+| v0.1.6 | Off | 60.00 | 17.39 ms |
+| Preview | Off | 60.00 | 17.34 ms |
+| Preview | FSR 3.1 2×, Bilinear | 59.98 | 16.86 ms |
+
+The Bilinear test sent 4,798 generated frames and 4,800 game frames to presentation. Generated-only inspection showed a readable minimap, location label, and control prompts with Bilinear and Bicubic. F1 pauses interpolation while open. The preview generates only when the renderer has a same-frame scene image from before the game's HUD. FSR and SGSR window resizing and HDR use game frames if that matching image is unavailable.
+
+The native Vulkan device probe on the RTX 5080 successfully initialized the NVIDIA DLSS Frame Generation plugin with its dedicated queues. The plugin reported support for up to 6× on that adapter. This test measured SDK capability.
+
+## v0.1.7 gameplay checks
+
+Geometry protection now uses the active Vulkan device's budget minus current usage at startup. The measured scene needed about 8 GiB with local copies, so automatic selection requires 10 GiB available for that path. Smaller or unknown budgets retain host imports where supported. The old default `geometry_compatibility=off` follows automatic selection. An existing `on` retains local copies. For diagnostics, set `EDEN_NX2_NVN_NO_HOST_IMPORT=0` to permit host imports or `1` to force local copies. The renderer logs its decision under `geometry protection`.
+
+Select **Graphics → Frame generation** in the launcher or F1 and restart. The game targets 60 rendered FPS. Select a refresh rate of at least 120 Hz. Start with 2× at 120 Hz, 3× at 180 Hz or 4× at 240 Hz on supported hardware. Extra output frames do not speed up the game or increase input polling.
+
+- **NVIDIA DLSS 2×, 3× or 4×** requires the optional NVIDIA files, a GPU that supports the chosen multiplier and Automatic or DLSS upscaling. The renderer checks the adapter limit. It uses immediate presentation when available to avoid a Streamline sync interval warning. This may cause tearing. It leaves the saved VSync choice intact. The in-game FPS counter can still show 60.
+- **AMD FSR 3.1 2×** produces one intermediate frame. Its scene preparation can now read motion and depth when Basic scaling or FSR 1 handles colour. Basic scaling now uses bilinear resizing for both stages.
+- Use **Bilinear** window resizing for initial testing. The renderer pauses interpolation if a matching pre-HUD image is missing, F1 is open or video memory is under pressure. HDR, the FSR and SGSR window filters, and some loading screens may use only the original frames.
+
+The RTX 5080 tests used a 2560 × 1440 borderless window at 180 Hz, a 1080p target, Reduced effects, motion blur off, Bilinear resizing and Geometry compatibility. The game used a silent paced audio sink and locally installed NVIDIA components with plugin updates disabled. The following windows included camera movement.
+
+| Scene | Mode | Frame trace interval | Rendered FPS | 99th percentile | Output per game frame |
+| --- | --- | --- | ---: | ---: | ---: |
+| Opening battlefield | DLSS 2× | 80–120 s | 60.00 | 17.29 ms | 600 / 300 |
+| Opening battlefield | DLSS 4× | 80–120 s | 60.00 | 17.24 ms | 1,200 / 300 |
+| Opening battlefield | FSR 3.1 2×, Basic scaling | 80–120 s | 60.00 | 17.25 ms | 1,200 / 600 |
+| Corridor of Silence | DLSS 3× | 65–95 s | 60.00 | 17.17 ms | 900 / 300 |
+| Corridor of Silence | DLSS 4× | 65–95 s | 60.00 | 17.34 ms | 1,200 / 300 |
+
+DLSS counts come from Streamline's reported presents in steady 300-frame batches. FSR recorded 7,199 generated and 7,200 real frames by its last complete batch, including startup. A 180 Hz display cannot show 240 separate refreshes each second. First visits can still hitch. The cold opening cinematic included a 53.7 ms frame with 38.6 ms in pipeline work and a 65.4 ms frame with 50.4 ms in texture uploads.
+
+A separate upgrade check with the old geometry setting at off selected device-local copies with 15,209 MiB budget and 344 MiB in use. The run exited on request before a full battle sample was recorded.
+
+The renderer tags the game's depth and motion vectors and a matching scene captured before UI composition. Both generators have the original composited frame for overlay recovery. The sampled screenshots showed readable opening subtitles, battle prompts, minimap and location text. A still screenshot cannot certify every generated frame. NVIDIA reprojection still uses the Super Resolution constants with camera-inclusive motion. Bionis' Interior, the reported RTX 4070 configuration and a longer playthrough remain unverified.
+
+For diagnostics, `MONADO_NEXT_OFFLINE=1` disables Streamline plugin updates, `MONADO_NEXT_ENABLE_DLSSG_UI=0` disables NVIDIA frame generation, and `EDEN_NVN_FG_SHOW=generated` requests generated-only inspection. [NVIDIA DLSS Frame Generation integration guide](https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/docs/ProgrammingGuideDLSS_G.md)

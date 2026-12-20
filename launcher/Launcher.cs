@@ -173,6 +173,9 @@ namespace MonadoNext
         private readonly Button updateLink;
         private Version availableUpdate;
         private readonly ScrollViewer scroller;
+        private readonly Border settingsBar;
+        private readonly TextBlock settingsStatus;
+        private readonly Button saveSettings;
         private TextBlock live;
         private StackPanel setupControls;
         private TextBlock setupFeedback;
@@ -184,7 +187,16 @@ namespace MonadoNext
         private TextBlock playStatus;
         private Button play;
         private bool busy;
+        private bool confirmingSettings;
+        private int currentPage = -1;
         private System.Action refreshSharedSettings;
+        private Func<bool> settingsChanged;
+        private System.Action commitSettings;
+
+        private bool HasSettingsChanges
+        {
+            get { return settingsChanged != null && settingsChanged(); }
+        }
 
         public Launcher(Runtime runtime)
         {
@@ -206,7 +218,7 @@ namespace MonadoNext
                 DwmSetWindowAttribute(handle, 35, ref caption, sizeof(int));
                 DwmSetWindowAttribute(handle, 36, ref text, sizeof(int));
             };
-            Activated += (sender, e) => { if (!busy && refreshSharedSettings != null) refreshSharedSettings(); };
+            Activated += (sender, e) => { if (!busy && !confirmingSettings && refreshSharedSettings != null) refreshSharedSettings(); };
             string executable = System.Reflection.Assembly.GetExecutingAssembly().Location;
             using (var icon = System.Drawing.Icon.ExtractAssociatedIcon(executable))
                 if (icon != null) Icon = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(icon.Handle, Int32Rect.Empty,
@@ -232,7 +244,7 @@ namespace MonadoNext
             for (int i = 0; i < pages.Length; i++)
             {
                 int index = i;
-                nav[i] = Action(pages[i], () => ShowPage(index));
+                nav[i] = Action(pages[i], () => { if (index != currentPage) ShowPage(index); });
                 nav[i].HorizontalContentAlignment = HorizontalAlignment.Left;
                 nav[i].Margin = new Thickness(13, 1, 13, 4);
                 DockPanel.SetDock(nav[i], Dock.Top);
@@ -254,6 +266,19 @@ namespace MonadoNext
             footer.MaxHeight = 65;
             var status = new Border { BorderBrush = Line, BorderThickness = new Thickness(0, 1, 0, 0), Child = footer };
             DockPanel.SetDock(status, Dock.Bottom); panel.Children.Add(status);
+            settingsStatus = Caption("", 13, Muted);
+            settingsStatus.VerticalAlignment = VerticalAlignment.Center;
+            saveSettings = Action("Save changes", () => TrySaveSettings(), true);
+            saveSettings.Margin = new Thickness(18, 0, 0, 0);
+            var settingsActions = new DockPanel { Margin = new Thickness(28, 10, 28, 10) };
+            DockPanel.SetDock(saveSettings, Dock.Right);
+            settingsActions.Children.Add(saveSettings);
+            settingsActions.Children.Add(settingsStatus);
+            settingsBar = new Border { Background = Surface, BorderBrush = Line,
+                BorderThickness = new Thickness(0, 1, 0, 0), Child = settingsActions,
+                Visibility = Visibility.Collapsed };
+            DockPanel.SetDock(settingsBar, Dock.Bottom);
+            panel.Children.Add(settingsBar);
             content.Margin = new Thickness(30, 24, 30, 26);
             scroller = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             panel.Children.Add(scroller);
@@ -264,6 +289,7 @@ namespace MonadoNext
             timer.Tick += (sender, e) => UpdateStatus();
             timer.Start();
             Closed += (sender, e) => timer.Stop();
+            Closing += (sender, e) => e.Cancel = !ConfirmSettingsNavigation();
             Loaded += CheckForLauncherUpdateOnLoad;
         }
 
@@ -294,6 +320,11 @@ namespace MonadoNext
             EnsureStopped();
             if (MessageBox.Show(this, "Download Monado Next " + target + " and restart the launcher when it is ready?",
                 "Launcher update", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            if (HasSettingsChanges)
+            {
+                if (!ConfirmSettingsNavigation()) return;
+                ShowPage(currentPage);
+            }
             await Run(async () =>
             {
                 await Task.Run(() => LauncherUpdater.Install(runtime.Home, target, runtime.Options.Install,
@@ -426,7 +457,11 @@ namespace MonadoNext
 
         internal void ShowPage(int page)
         {
-            if (busy) return;
+            if (busy || !ConfirmSettingsNavigation()) return;
+            currentPage = page;
+            settingsChanged = null;
+            commitSettings = null;
+            settingsBar.Visibility = Visibility.Collapsed;
             content.Children.Clear();
             scroller.ScrollToTop();
             refreshSharedSettings = null;
@@ -445,6 +480,70 @@ namespace MonadoNext
             if (page == 4) Saves();
             if (page == 5) Diagnostics();
             UpdateStatus();
+        }
+
+        private void ShowSettingsBar(Func<bool> changed, System.Action save)
+        {
+            settingsChanged = changed;
+            commitSettings = save;
+            settingsBar.Visibility = Visibility.Visible;
+            RefreshSettingsBar();
+        }
+
+        private void RefreshSettingsBar()
+        {
+            if (commitSettings == null) return;
+            bool changed = HasSettingsChanges;
+            saveSettings.IsEnabled = changed && !busy;
+            settingsStatus.Text = changed ? "Unsaved changes" : "All changes saved";
+            settingsStatus.Foreground = changed ? TextColor : Muted;
+        }
+
+        private bool TrySaveSettings(TextBlock feedback = null)
+        {
+            if (!HasSettingsChanges) return true;
+            try
+            {
+                EnsureStopped();
+                commitSettings();
+                RefreshSettingsBar();
+                return true;
+            }
+            catch (Exception error)
+            {
+                Report(error.Message);
+                if (feedback != null) feedback.Text = error.Message;
+                return false;
+            }
+        }
+
+        private bool ConfirmSettingsNavigation()
+        {
+            if (!HasSettingsChanges) return true;
+
+            var dialog = new Window { Owner = this, Title = "Unsaved settings",
+                WindowStartupLocation = WindowStartupLocation.CenterOwner, SizeToContent = SizeToContent.Height,
+                Width = 460, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
+                Background = Surface, Foreground = TextColor, FontFamily = FontFamily, FontSize = FontSize };
+            var panel = new StackPanel { Margin = new Thickness(24) };
+            panel.Children.Add(Caption("Would you like to save your settings?", 19, TextColor, 0, true));
+            var feedback = Caption("", 13, TextColor, 7);
+            panel.Children.Add(feedback);
+            var save = Action("Save changes", () => { if (TrySaveSettings(feedback)) dialog.DialogResult = true; }, true);
+            save.IsDefault = true;
+            var discard = Action("Discard", () => {
+                settingsChanged = null;
+                dialog.DialogResult = true;
+            });
+            var cancel = Action("Keep editing", () => dialog.DialogResult = false);
+            cancel.IsCancel = true;
+            var actions = Buttons(save, discard, cancel);
+            actions.Margin = new Thickness(0, 17, 0, 0);
+            panel.Children.Add(actions);
+            dialog.Content = panel;
+            confirmingSettings = true;
+            try { return dialog.ShowDialog() == true; }
+            finally { confirmingSettings = false; }
         }
 
         private void Report(string text)
@@ -479,6 +578,7 @@ namespace MonadoNext
 
         private void UpdateStatus()
         {
+            RefreshSettingsBar();
             if (play != null)
             {
                 bool running = runtime.Running;
@@ -576,7 +676,7 @@ namespace MonadoNext
                     runtime.Save();
                     ShowPage(0);
                 })));
-            var dlss = Toggle("Install NVIDIA DLSS Super Resolution (optional, RTX only)", runtime.Options.DownloadDlss);
+            var dlss = Toggle("Install NVIDIA DLSS Super Resolution and Frame Generation (optional, RTX only)", runtime.Options.DownloadDlss);
             dlss.Click += (sender, e) => { runtime.Options.DownloadDlss = dlss.IsChecked == true; runtime.Save(); };
             form.Children.Add(dlss);
             form.Children.Add(firstRun ? Buttons(build) : Buttons(AsyncAction("Validate", () => Build(true)), build));
@@ -671,7 +771,9 @@ namespace MonadoNext
             var presetDetail = Caption("", 13, Muted, 7);
             presetPanel.Children.Add(presetDetail);
             var panel = Card("Display & image");
-            bool hasDlss = File.Exists(runtime.RunPath("user", "streamline", "sl.interposer.dll"));
+            Func<string, bool> hasPlugin = name => File.Exists(runtime.RunPath("user", "streamline", name));
+            bool hasDlss = new[] { "sl.interposer.dll", "sl.common.dll", "sl.dlss.dll" }.All(hasPlugin);
+            bool hasDlssG = hasDlss && new[] { "sl.dlss_g.dll", "nvngx_dlssg.dll", "sl.reflex.dll", "sl.pcl.dll" }.All(hasPlugin);
             Func<Tuple<DateTime, DateTime>> readVersion = () => Tuple.Create(
                 File.GetLastWriteTimeUtc(runtime.RunPath("nxrt.ini")), File.GetLastWriteTimeUtc(runtime.RunPath("controls.ini")));
             var version = readVersion();
@@ -688,16 +790,27 @@ namespace MonadoNext
             var upscaler = GraphicsRow(panel, "Image upscaling", ini.Get("nvnhle", "upscaler", "console"),
                 Choice("console", "Automatic (recommended)", hasDlss
                     ? "Let the game choose when to upscale. It can use NVIDIA DLSS on this installation."
-                    : "Let the game choose when to upscale. It uses FSR 1 when NVIDIA DLSS is unavailable."),
+                    : "Use the game's automatic scaling. The renderer can fall back to AMD FSR when DLSS is unavailable."),
                 Choice("dlss", "NVIDIA DLSS Super Resolution", hasDlss
                     ? "Reconstructs detail from previous frames on RTX GPUs."
                     : "Requires a GeForce RTX GPU and the optional NVIDIA DLSS download under Installation."),
                 Choice("fsr1", "AMD FSR 1", "Upscales each frame on its own and works across GPU brands. Fine details can shimmer in motion."),
                 Choice("off", "Basic scaling", "Resizes the image without DLSS or FSR sharpening. It can look softer at low internal resolutions."));
-            var frameGeneration = GraphicsRow(panel, "Frame generation", ini.Get("nvnhle", "frame_generation", "off"),
+            var frameGenerationChoices = new List<GraphicsChoice> {
                 Choice("off", "Off (default)", "Shows the frames the game renders, up to its standard 60 FPS target."),
-                Choice("fsr3", "AMD FSR 3.1 2× (Experimental)",
-                    "Adds a display frame between game frames on a monitor set to 120 Hz or higher. Best when the game already runs near 60 FPS. Restart to apply."));
+                Choice("fsr3", "AMD FSR 3.1 2×",
+                    "Adds a display frame between game frames on a monitor set to 120 Hz or faster. The game keeps its usual timing. Best near 60 FPS with Smooth and fast window resizing. Restart to apply."),
+            };
+            if (Environment.GetEnvironmentVariable("MONADO_NEXT_ENABLE_DLSSG_UI") != "0") {
+                for (int multiplier = 2; multiplier <= 4; multiplier++) {
+                    string scaleLabel = multiplier.ToString(CultureInfo.InvariantCulture);
+                    frameGenerationChoices.Add(Choice("dlss" + scaleLabel, "NVIDIA DLSS " + scaleLabel + "×",
+                        "Use Automatic or DLSS upscaling on a compatible RTX GPU. Requires 120 Hz or faster. " +
+                        (multiplier * 60) + " Hz shows all frames at 60 FPS. Immediate presentation can cause tearing. Restart to apply."));
+                }
+            }
+            var frameGeneration = GraphicsRow(panel, "Frame generation", ini.Get("nvnhle", "frame_generation", "off"),
+                frameGenerationChoices.ToArray());
 
             var details = new StackPanel { Margin = new Thickness(0, 6, 0, 1) };
             panel.Children.Add(new Expander {
@@ -707,16 +820,13 @@ namespace MonadoNext
             var sceneResolution = GraphicsRow(details, "Internal resolution", ini.Get("nvnhle", "scene_resolution", "dynamic"),
                 Choice("dynamic", "Game default", "Allow the game to lower its 3D resolution under load."),
                 Choice("high", "Higher dynamic resolution", "Raise the game's requested dynamic resolution minimum. Individual render passes can still use other sizes."),
-                Choice("full", "Full resolution request", "Turn off dynamic resolution in the game's graphics configuration. Individual render passes can still use other sizes."));
+                Choice("full", "Request fixed resolution", "Asks the game to disable dynamic resolution. The 3D scene can still render below your display resolution."));
             var motionBlur = GraphicsRow(details, "Motion blur", ini.Get("nvnhle", "motion_blur", "game"),
                 Choice("game", "Game default", "Keep the game's usual motion blur."),
                 Choice("off", "Off", "Disable the game's camera and object motion blur."));
             var effects = GraphicsRow(details, "Effects detail", ini.Get("nvnhle", "effects_quality", "game"),
                 Choice("game", "Game default", "Keep the game's shadow and reflection effects."),
                 Choice("reduced", "Reduced effects", "Use a lighter shadow mask and turn off screen-space reflections to help busy scenes."));
-            var geometry = GraphicsRow(details, "Geometry compatibility", ini.Get("nvnhle", "geometry_compatibility", "off"),
-                Choice("off", "Off (default)", "Use the standard renderer memory path."),
-                Choice("on", "On", "Try this if models stretch across the screen or disappear. It can use several GB more graphics memory. Restart to apply."));
             var anisotropy = GraphicsRow(details, "Anisotropic filtering", ini.Get("nvnhle", "anisotropy", "X16"),
                 Choice("Default", "Game default", "Keep the game's own texture filtering."),
                 Choice("Automatic", "Automatic", "Let the renderer choose the texture filtering boost."),
@@ -732,8 +842,8 @@ namespace MonadoNext
                 Choice("bilinear", "Smooth and fast (Bilinear)", "A simple, fast filter that can soften edges when the game image is resized."),
                 Choice("bicubic", "More detail (Bicubic)", "Uses more neighbouring pixels to keep detail when resizing the completed image."),
                 Choice("lanczos", "Sharp resizing (Lanczos)", "Keeps fine edges sharp. High-contrast edges can show a faint halo."),
-                Choice("fsr", "Sharpen a larger window (FSR)", "Enlarges and sharpens the completed picture when the window is bigger than the game output."),
-                Choice("sgsr", "Lightweight sharpening (SGSR)", "A spatial filter designed to keep edges clearer with a small graphics cost."),
+                Choice("fsr", "Sharpen a larger window (FSR)", "Enlarges and sharpens the completed picture. Frame generation pauses with this resizing filter."),
+                Choice("sgsr", "Lightweight sharpening (SGSR)", "Keeps edges clearer with a small graphics cost. Frame generation pauses with this resizing filter."),
                 Choice("area", "Shrink to a smaller window (Area)", "Averages pixels when shrinking the picture to help reduce aliasing."));
             var model = GraphicsRow(details, "DLSS model", ini.Get("nvnhle", "dlss_model", "K"),
                 Choice("K", "Recommended (Preset K)", "Use the model selected by this port. Leave this here unless you are comparing DLSS results."),
@@ -774,38 +884,49 @@ namespace MonadoNext
                 ((string)upscaler.SelectedValue == "console" || (string)upscaler.SelectedValue == "dlss");
             upscaler.SelectionChanged += (sender, e) => refreshModel();
             refreshModel();
-            bool edited = false;
-            foreach (var box in new[] { resolution, window, upscaler, frameGeneration, sceneResolution, motionBlur, effects, geometry, anisotropy, sync, scale, model })
-                box.SelectionChanged += (sender, e) => edited = true;
-            refreshSharedSettings = () => { if (!edited && !version.Equals(readVersion())) ShowPage(1); };
-            panel.Children.Add(Buttons(Action("Save graphics settings", () => {
-                EnsureStopped();
-                if (!version.Equals(readVersion())) {
-                    ShowPage(1);
-                    Report("The game saved newer settings. The latest values are now shown.");
-                    return;
-                }
-                if ((string)upscaler.SelectedValue == "dlss" && !hasDlss)
+            var graphicsKeys = new Dictionary<ComboBox, string> {
+                { sceneResolution, "scene_resolution" }, { motionBlur, "motion_blur" },
+                { effects, "effects_quality" },
+                { anisotropy, "anisotropy" }, { sync, "vsync" }, { scale, "window_filter" },
+                { upscaler, "upscaler" }, { frameGeneration, "frame_generation" }, { model, "dlss_model" },
+            };
+            var fields = graphicsKeys.Keys.Concat(new[] { resolution, window }).ToArray();
+            var saved = fields.ToDictionary(box => box, SelectedChoice);
+            Func<ComboBox, bool> changed = box => saved[box] != SelectedChoice(box);
+            foreach (var box in fields)
+                box.SelectionChanged += (sender, e) => RefreshSettingsBar();
+            refreshSharedSettings = () => { if (!HasSettingsChanges && !version.Equals(readVersion())) ShowPage(1); };
+            ShowSettingsBar(() => fields.Any(changed), () => {
+                if (changed(upscaler) && SelectedChoice(upscaler) == "dlss" && !hasDlss)
                     throw new InvalidOperationException("Install the optional NVIDIA DLSS component under Installation first.");
-                var config = new Ini(runtime.RunPath("nxrt.ini"));
-                config.Set("am", "resolution", resolution.SelectedIndex == 0 ? null : (string)resolution.SelectedValue);
-                config.Set("nvnhle", "scene_resolution", (string)sceneResolution.SelectedValue);
-                config.Set("nvnhle", "motion_blur", (string)motionBlur.SelectedValue);
-                config.Set("nvnhle", "effects_quality", (string)effects.SelectedValue);
-                config.Set("nvnhle", "geometry_compatibility", (string)geometry.SelectedValue);
-                config.Set("nvnhle", "anisotropy", (string)anisotropy.SelectedValue);
-                config.Set("nvnhle", "vsync", (string)sync.SelectedValue);
-                config.Set("nvnhle", "window_filter", (string)scale.SelectedValue);
-                config.Set("nvnhle", "upscaler", (string)upscaler.SelectedValue);
-                config.Set("nvnhle", "frame_generation", (string)frameGeneration.SelectedValue);
-                config.Set("nvnhle", "dlss_model", (string)model.SelectedValue);
-                config.Save();
-                var gameControls = new Ini(runtime.RunPath("controls.ini"));
-                gameControls.Set("display", "window_mode", (string)window.SelectedValue); gameControls.Save();
-                version = readVersion();
-                edited = false;
+                if ((changed(frameGeneration) || changed(scale)) && SelectedChoice(frameGeneration) != "off" &&
+                    (SelectedChoice(scale) == "fsr" || SelectedChoice(scale) == "sgsr"))
+                    throw new InvalidOperationException("For frame generation, choose Bilinear, Bicubic, Lanczos or Area in Advanced graphics under Window resizing.");
+                if ((changed(frameGeneration) || changed(upscaler)) &&
+                    SelectedChoice(frameGeneration).StartsWith("dlss", StringComparison.Ordinal)) {
+                    if (!hasDlssG)
+                        throw new InvalidOperationException("Install the optional NVIDIA component to use DLSS Frame Generation.");
+                    if (SelectedChoice(upscaler) != "console" && SelectedChoice(upscaler) != "dlss")
+                        throw new InvalidOperationException("For DLSS Frame Generation, choose Automatic or NVIDIA DLSS under Image upscaling.");
+                }
+                bool sharedSettingsChanged = !version.Equals(readVersion());
+                var edited = graphicsKeys.Where(pair => changed(pair.Key)).ToArray();
+                if (changed(resolution) || edited.Length != 0) {
+                    var config = new Ini(runtime.RunPath("nxrt.ini"));
+                    if (changed(resolution))
+                        config.Set("am", "resolution", resolution.SelectedIndex == 0 ? null : SelectedChoice(resolution));
+                    foreach (var pair in edited) config.Set("nvnhle", pair.Value, SelectedChoice(pair.Key));
+                    config.Save();
+                }
+                if (changed(window)) {
+                    var gameControls = new Ini(runtime.RunPath("controls.ini"));
+                    gameControls.Set("display", "window_mode", SelectedChoice(window));
+                    gameControls.Save();
+                }
+                if (!sharedSettingsChanged) version = readVersion();
+                saved = fields.ToDictionary(box => box, SelectedChoice);
                 Report("Graphics settings saved for the next launch.");
-            }, true)));
+            });
         }
 
         private sealed class GraphicsChoice
@@ -819,6 +940,12 @@ namespace MonadoNext
         private static GraphicsChoice Choice(string value, string label, string help)
         {
             return new GraphicsChoice { Value = value, Label = label, Help = help };
+        }
+
+        private static string SelectedChoice(ComboBox box)
+        {
+            var choice = box.SelectedItem as GraphicsChoice;
+            return choice == null ? null : choice.Value;
         }
 
         private static ComboBox GraphicsRow(Panel parent, string label, string current, params GraphicsChoice[] choices)
@@ -880,30 +1007,31 @@ namespace MonadoNext
             var padLine = Caption("", 13, Muted, 10); pad.Children.Add(padLine);
             Func<DateTime> readVersion = () => File.GetLastWriteTimeUtc(runtime.RunPath("controls.ini"));
             var version = readVersion();
-            bool edited = false;
-            style.SelectionChanged += (sender, e) => edited = true;
-            foreach (var field in new[] { left, right, sens, mouse }) field.TextChanged += (sender, e) => edited = true;
-            rumble.Click += (sender, e) => edited = true;
-            refreshSharedSettings = () => { if (!edited && version != readVersion()) ShowPage(2); };
-            pad.Children.Add(Buttons(Action("Save input settings", () => {
-                EnsureStopped();
-                if (version != readVersion()) {
-                    ShowPage(2);
-                    Report("The game saved newer controls. The latest values are now shown.");
-                    return;
-                }
+            Func<string[]> readFields = () => new[] { left.Text, right.Text, sens.Text, mouse.Text,
+                rumble.IsChecked == true ? "1" : "0", SelectedChoice(style) };
+            var saved = readFields();
+            style.SelectionChanged += (sender, e) => RefreshSettingsBar();
+            foreach (var field in new[] { left, right, sens, mouse })
+                field.TextChanged += (sender, e) => RefreshSettingsBar();
+            rumble.Checked += (sender, e) => RefreshSettingsBar();
+            rumble.Unchecked += (sender, e) => RefreshSettingsBar();
+            refreshSharedSettings = () => { if (!HasSettingsChanges && version != readVersion()) ShowPage(2); };
+            ShowSettingsBar(() => !saved.SequenceEqual(readFields()), () => {
+                var values = readFields();
+                bool sharedSettingsChanged = version != readVersion();
                 var settings = new Ini(runtime.RunPath("controls.ini"));
-                settings.Set("pad", "deadzone", Number(left, 0, .95, "Left stick dead zone"));
-                settings.Set("pad", "right_deadzone", Number(right, 0, .95, "Right stick dead zone"));
-                settings.Set("pad", "look_sens", Number(sens, .05, 10, "Controller aim sensitivity"));
-                settings.Set("mouse", "alt_sensitivity", Number(mouse, .05, 10, "Mouse camera sensitivity"));
-                settings.Set("pad", "rumble", rumble.IsChecked == true ? "1" : "0");
-                settings.Set("prompts", "style", (string)style.SelectedValue);
+                if (saved[0] != values[0]) settings.Set("pad", "deadzone", Number(left, 0, .95, "Left stick dead zone"));
+                if (saved[1] != values[1]) settings.Set("pad", "right_deadzone", Number(right, 0, .95, "Right stick dead zone"));
+                if (saved[2] != values[2]) settings.Set("pad", "look_sens", Number(sens, .05, 10, "Controller aim sensitivity"));
+                if (saved[3] != values[3]) settings.Set("mouse", "alt_sensitivity", Number(mouse, .05, 10, "Mouse camera sensitivity"));
+                if (saved[4] != values[4]) settings.Set("pad", "rumble", values[4]);
+                if (saved[5] != values[5]) settings.Set("prompts", "style", values[5]);
                 settings.Save();
-                version = readVersion();
-                edited = false;
+                if (!sharedSettingsChanged) version = readVersion();
+                saved = values;
                 Report("Input settings saved.");
-            }, true), Action("Detect XInput controllers", () => padLine.Text = Pads.Status())));
+            });
+            pad.Children.Add(Buttons(Action("Detect XInput controllers", () => padLine.Text = Pads.Status())));
 
             var bindings = Card("Button mappings", "Change one keyboard, mouse or controller binding at a time.");
             var key = Row(bindings, "Key or mouse button", Field("E"));
@@ -1062,15 +1190,25 @@ namespace MonadoNext
             if (dialog.ShowDialog(this) != true) return;
             var ini = new Ini(runtime.RunPath("nxrt.ini"));
             string resolution = ini.Get("am", "resolution", "game default");
-            var settings = new[] { "upscaler", "scene_resolution", "effects_quality", "geometry_compatibility", "vsync", "frame_generation" }
+            var settings = new[] { "upscaler", "scene_resolution", "effects_quality", "vsync", "frame_generation" }
                 .Select(key => key + "=" + ini.Get("nvnhle", key, "default"));
-            string tail = LocalFiles.Tail(runtime.RunPath("user", "log", "eden_log.txt"), 512000);
+            string log = runtime.RunPath("user", "log", "eden_log.txt");
+            string tail = LocalFiles.Tail(log, 512000);
+            string geometry = "";
+            if (File.Exists(log)) {
+                using (var stream = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var reader = new StreamReader(stream)) {
+                    var head = new char[256 * 1024];
+                    var startup = new string(head, 0, reader.ReadBlock(head, 0, head.Length));
+                    geometry = Regex.Match(startup, @"\[nvn\] geometry protection: [^\r\n]+").Value;
+                }
+            }
             var lines = tail.Split('\n');
             var frameStats = lines.Where(s => Regex.IsMatch(s,
-                @"last 600 presents|\[nvn\] fg: presents|device.?lost", RegexOptions.IgnoreCase)).TakeLastCompatible(36);
+                @"last 600 presents|\[nvn\] fg:|DLSS Frame Generation probe|DLSS-G disabled|LogUpscaleStage|LogNetworkReplacement|device.?lost", RegexOptions.IgnoreCase)).TakeLastCompatible(36);
             var warnings = lines.Where(s => Regex.IsMatch(s,
                 "error|warn", RegexOptions.IgnoreCase)).TakeLastCompatible(48);
-            string relevant = string.Join("\n", frameStats.Concat(warnings).Distinct());
+            string relevant = string.Join("\n", new[] { geometry }.Concat(frameStats).Concat(warnings).Distinct());
             foreach (var personal in new[] { runtime.Options.Install, runtime.Options.Dump, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) })
                 if (!string.IsNullOrWhiteSpace(personal)) relevant = Regex.Replace(relevant, Regex.Escape(personal), "<local path>", RegexOptions.IgnoreCase);
             LocalFiles.Write(dialog.FileName, "Monado Next " + Program.ReleaseVersion + "\r\n" + runtime.Metrics() +

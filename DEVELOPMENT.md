@@ -77,13 +77,8 @@ For an RTX setup with DLSS Super Resolution, run the same setup command without 
 - The F1 Cheats tab supports compatible build-matched Atmosphère files imported into a launcher profile. In a live test, the game executed an imported test entry and stopped it from F1. The ZIP includes the built-in High jump toggle, disabled by default. Its hook passed a reversible runtime test and registered during a live boot. No community cheat pack is bundled.
 - A clean managed build from the exact NUP and a managed launch passed. The manifest passes the RecompLauncher schema. The installed client's folder scanner matched the existing Monado entry, so a separate Monado Next entry remains to be checked in the client.
 
-## Before a public release
+## Release verification
 
-- [ ] Play through the main story and Future Connected. Confirm save, quit, reload and backup restore using test saves.
-- [ ] Compare 60 and experimental 120 FPS in menus, combat, traversal, cutscenes and A/V sync. Check behavior when the machine cannot reach the target.
-- [ ] Check native button icons with physical Xbox and PlayStation controllers and keyboard during combat and menus. Test a reversible High jump toggle during traversal.
-- [ ] Compare visual effects for internal resolution and motion blur in representative areas. Check at least one non-NVIDIA setup.
-- [ ] Test a distinct Monado Next install, settings and launch through the RecompLauncher client. Keep the old Monado entry separate.
-- [ ] Review the release archive, corresponding source and third-party notices before publishing.
+Run `./tests/Test-Settings.ps1` on Windows to exercise the launcher save bar, validation, persisted frame generation selections and handling of concurrent settings changes in a temporary installation. NVIDIA file markers only exercise launcher validation. The live graphics measurements are recorded separately.
 
-Suggested additions are a small diagnostic export with the active renderer and frame rate, and a launcher recovery preset that restores conservative graphics settings for the next boot.
+[Release status](ROADMAP.md) summarises the verified gameplay and install paths. [Frame-rate development](docs/FRAME-RATE.md) records tested scenes, hardware and presentation settings. The [packaging workflow](docs/RELEASING.md) verifies the Windows archive and associated source and notices.

@@ -10,15 +10,16 @@ Monado Next is an unofficial Windows PC launcher and recompiler for *Xenoblade C
 
 **[Download the latest Windows release](https://github.com/danekon1/monado-next/releases/latest)**
 
-[What's new in v0.1.6](https://github.com/danekon1/monado-next/releases/tag/v0.1.6)
+[What's new in v0.1.7](https://github.com/danekon1/monado-next/releases/tag/v0.1.7) · [Frame generation setup and test results](docs/FRAME-RATE.md#v017-gameplay-checks)
 
 ## What you can do now
 
 - **Set up from one screen.** Choose your game dump and an install folder. The launcher checks the file, downloads the tools it needs, and builds the game on your PC.
 - **Tune the graphics.** Pick a Low, Medium, High, or Ultra preset in the launcher or the in-game **F1** menu. Adjust resolution, texture filtering, and motion blur individually, and enable DLSS Super Resolution on supported NVIDIA RTX cards. Graphics changes apply when you restart the game.
 - **Reduce frame drops.** The Vulkan renderer prepares known shaders at startup and cuts buffer copies in grass-heavy scenes. The game targets 60 FPS, and **Reduced effects** can help in demanding scenes.
-- **Recover stretched or missing models.** Try **Graphics → Advanced graphics → Geometry compatibility** and restart. It uses more graphics memory, so it starts off.
-- **Try 2× frame generation.** Enable **AMD FSR 3.1 2× (Experimental)** under **Graphics → Frame generation** and restart. A display set to 120 Hz or higher can show an extra frame between rendered frames. It works best when the game already runs near 60 FPS.
+- **Protect against stretched models automatically.** At startup the renderer checks the active GPU and uses extra video memory for geometry when there is enough room.
+- **Get smoother motion on a high-refresh display.** Choose **NVIDIA DLSS 2×, 3× or 4×** on supported RTX cards or **AMD FSR 3.1 2×** under **Graphics → Frame generation**. Save and restart. Both use the scene before the HUD is drawn and keep the game’s 60 FPS target.
+- **Keep your settings.** Save changes stays visible as you scroll through Graphics and Controls. The launcher asks before you leave with unsaved edits.
 - **Update in the launcher.** The standalone launcher checks GitHub on startup and shows **Update to [version]** when a new release is available. Confirm to download, verify, and restart into the update.
 - **See familiar button prompts.** Pick Nintendo Switch, Xbox, PlayStation, or keyboard icons. The F1 guide follows your input during play, and shared in-game prompts update at the next launch.
 - **Try mods and cheats.** Import compatible mods and cheats, or open **F1 → Cheats** for built-in combat, progression, loot, and exploration options. Use **Mods & cheats → Rebuild game** to make the newest built-in cheats available in an existing installation.
@@ -35,21 +36,11 @@ You'll need .NET Framework 4.8 and a Vulkan-capable graphics driver. If you alre
 
 If you're using v0.1.5 or later, open **Monado Next.exe** and look for an update button. For earlier versions, download the latest Windows ZIP and select your existing installation folder.
 
-## What’s next
-
-The local build has reached the opening battle. The next milestones focus on making it easier to install, play, and troubleshoot across more PCs.
-
-- **Playthrough and save verification.** Test the main story and *Future Connected*, including quitting, reloading, and restoring saves.
-- **Higher native frame rates.** Work toward native 120 FPS, higher caps, and an uncapped mode while preserving game speed, animation timing, and audio sync.
-- **More hardware testing.** Improve prompt switching and test more physical controllers and AMD, Intel, and NVIDIA graphics hardware.
-- **Easier troubleshooting.** Add a graphics reset option for the next launch and a shareable diagnostic report.
-- **RecompLauncher catalogue support.** The ZIP already includes setup, launch, and settings integration. The next step is verifying a clean install and update through the client as a separate Monado Next entry.
-
 ## Development
 
 - [Development progress](DEVELOPMENT.md) records the latest local build and verification.
 - [Foundation review](docs/FOUNDATIONS.md) documents the source, target build and dependency licences.
-- [Roadmap](ROADMAP.md) defines the acceptance checks for each milestone.
+- [Release status](ROADMAP.md) summarises gameplay, graphics and launcher verification.
 - [Frame-rate development](docs/FRAME-RATE.md) tracks measurements and timing checks.
 - [Changelog](CHANGELOG.md) tracks Monado Next changes.
 - [Release workflow](docs/RELEASING.md) documents version bumps, runtime source and draft uploads.

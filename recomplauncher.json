@@ -17,7 +17,7 @@
     "options": [
       {
         "id": "dlss",
-        "label": "Download NVIDIA DLSS Super Resolution",
+        "label": "Download NVIDIA DLSS Super Resolution and Frame Generation",
         "gpu": "nvidia",
         "os": ["windows"],
         "args": ["--dlss"],
@@ -69,10 +69,13 @@
       "group": "Graphics",
       "in": "graphics",
       "advanced": true,
-      "help": "FSR 3.1 adds a display frame between game frames on displays set to 120 Hz or higher. Restart the game to apply.",
+      "help": "Use 120 Hz or higher. DLSS needs compatible RTX hardware, the optional NVIDIA download and Automatic or DLSS upscaling. For 60 FPS use 2× at 120 Hz, 3× at 180 Hz or 4× at 240 Hz. Restart to apply.",
       "choices": [
         { "label": "Off", "set": { "nvnhle/frame_generation": "off" } },
-        { "label": "AMD FSR 3.1 2× (Experimental)", "set": { "nvnhle/frame_generation": "fsr3" } }
+        { "label": "AMD FSR 3.1 2×", "set": { "nvnhle/frame_generation": "fsr3" } },
+        { "label": "NVIDIA DLSS 2×", "set": { "nvnhle/frame_generation": "dlss2" } },
+        { "label": "NVIDIA DLSS 3×", "set": { "nvnhle/frame_generation": "dlss3" } },
+        { "label": "NVIDIA DLSS 4×", "set": { "nvnhle/frame_generation": "dlss4" } }
       ],
       "defaults": { "nvnhle/frame_generation": "off" }
     },
@@ -82,11 +85,11 @@
       "group": "Graphics",
       "in": "graphics",
       "advanced": true,
-      "help": "Change the game's dynamic resolution policy. Individual render passes can still use other sizes.",
+      "help": "The 3D scene can still render below display resolution, even with dynamic resolution disabled.",
       "choices": [
         { "label": "Game default", "set": { "nvnhle/scene_resolution": "dynamic" } },
         { "label": "Higher dynamic resolution", "set": { "nvnhle/scene_resolution": "high" } },
-        { "label": "Full resolution request", "set": { "nvnhle/scene_resolution": "full" } }
+        { "label": "Request fixed resolution", "set": { "nvnhle/scene_resolution": "full" } }
       ],
       "defaults": { "nvnhle/scene_resolution": "dynamic" }
     },
@@ -131,19 +134,6 @@
         { "label": "Reduced effects", "set": { "nvnhle/effects_quality": "reduced" } }
       ],
       "defaults": { "nvnhle/effects_quality": "game" }
-    },
-    {
-      "id": "geometry_compatibility",
-      "label": "Geometry compatibility",
-      "group": "Graphics",
-      "in": "graphics",
-      "advanced": true,
-      "help": "Try this for stretched or missing models. It can use several GB more graphics memory. Restart to apply.",
-      "choices": [
-        { "label": "Off (default)", "set": { "nvnhle/geometry_compatibility": "off" } },
-        { "label": "On", "set": { "nvnhle/geometry_compatibility": "on" } }
-      ],
-      "defaults": { "nvnhle/geometry_compatibility": "off" }
     },
     {
       "id": "prompts",

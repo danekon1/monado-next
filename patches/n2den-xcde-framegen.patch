@@ -1,0 +1,1631 @@
+diff --git a/src/nvnhle/embed.cpp b/src/nvnhle/embed.cpp
+index 435475c..6d31023 100644
+--- a/src/nvnhle/embed.cpp
++++ b/src/nvnhle/embed.cpp
+@@ -1100,6 +1100,10 @@ class EmbedOverlay final : public Vulkan::PresentOverlay {
+ public:
+     explicit EmbedOverlay(const OverlayCallbacks& cb) : callbacks{cb} {}
+
++    bool BlocksFrameGeneration() const override {
++        return callbacks.blocks_frame_generation && callbacks.blocks_frame_generation(callbacks.user);
++    }
++
+     void Record(const DeviceInfo& device, const FrameTarget& target) override {
+         if (callbacks.record == nullptr) {
+             return;
+diff --git a/src/nvnhle/embed.h b/src/nvnhle/embed.h
+index df8d2b0..878740b 100644
+--- a/src/nvnhle/embed.h
++++ b/src/nvnhle/embed.h
+@@ -125,6 +125,7 @@ struct OverlayCallbacks {
+     void* user = nullptr;
+     void (*record)(void* user, const OverlayDevice& device, const OverlayFrame& frame) = nullptr;
+     void (*release_device)(void* user) = nullptr;
++    bool (*blocks_frame_generation)(void* user) = nullptr;
+ };
+
+ /// Installs the overlay (null: none). Any thread, before or after Start.
+diff --git a/src/shader_recompiler/ir_opt/global_memory_to_storage_buffer_pass.cpp b/src/shader_recompiler/ir_opt/global_memory_to_storage_buffer_pass.cpp
+index ce2d83a..cdbc27e 100644
+--- a/src/shader_recompiler/ir_opt/global_memory_to_storage_buffer_pass.cpp
++++ b/src/shader_recompiler/ir_opt/global_memory_to_storage_buffer_pass.cpp
+@@ -34,6 +34,12 @@ namespace {
+ struct StorageBufferAddr {
+     auto operator<=>(const StorageBufferAddr&) const noexcept = default;
+
++    bool operator==(const StorageBufferAddr& other) const noexcept {
++        return index == other.index && offset == other.offset && indirect == other.indirect &&
++               span_slot == other.span_slot && span_stride == other.span_stride &&
++               span_entry_offset == other.span_entry_offset;
++    }
++
+     u32 index;
+     u32 offset;
+     /// Offset of the buffer pointer in the memory the constant buffer pointer points to
+diff --git a/src/video_core/host_shaders/nvn_fg_hudless.comp b/src/video_core/host_shaders/nvn_fg_hudless.comp
+index 18aeb93..322b973 100644
+--- a/src/video_core/host_shaders/nvn_fg_hudless.comp
++++ b/src/video_core/host_shaders/nvn_fg_hudless.comp
+@@ -17,7 +17,7 @@
+ layout(local_size_x = 8, local_size_y = 8) in;
+
+ layout(binding = 0) uniform sampler2D frame_colour; // the presented frame (texelFetch)
+-layout(binding = 1) uniform sampler2D hud_layer;    // the HUD layer (linear); unused without one
++layout(binding = 1) uniform sampler2D hud_layer;    // UI transmittance or scene before compositing
+ layout(binding = 2, rgba16f) uniform writeonly image2D hudless;
+
+ layout(push_constant) uniform PushConstants {
+@@ -25,8 +25,9 @@ layout(push_constant) uniform PushConstants {
+     ivec2 rect_origin; // the picture rectangle in the frame: uv 0..1 over it is the whole layer
+     ivec2 rect_size;
+     uint flags;        // bit 0: a HUD layer is bound; bit 1: its rows are flipped against the
+-                       // frame's; bit 2: debug, masked pixels tinted red
++                       // frame's; bit 2: debug; bit 3: layer is pre-HUD scene colour
+     float threshold;   // alpha below this is HUD
++    vec4 scene_uv;     // pre-HUD source crop (origin, size)
+ } pc;
+
+ void main() {
+@@ -41,6 +42,11 @@ void main() {
+         if ((pc.flags & 2u) != 0u) {
+             uv.y = 1.0 - uv.y;
+         }
++        if ((pc.flags & 8u) != 0u) {
++            colour.rgb = textureLod(hud_layer, pc.scene_uv.xy + uv * pc.scene_uv.zw, 0.0).rgb;
++            imageStore(hudless, pixel, colour);
++            return;
++        }
+         const vec2 offset = vec2(1.5) / vec2(pc.rect_size);
+         float alpha = textureLod(hud_layer, uv, 0.0).a;
+         alpha = min(alpha, textureLod(hud_layer, uv + vec2(offset.x, 0.0), 0.0).a);
+diff --git a/src/video_core/renderer_vulkan/nvn/nvn_compute.cpp b/src/video_core/renderer_vulkan/nvn/nvn_compute.cpp
+index e5ea31a..c4e8b39 100644
+--- a/src/video_core/renderer_vulkan/nvn/nvn_compute.cpp
++++ b/src/video_core/renderer_vulkan/nvn/nvn_compute.cpp
+@@ -413,7 +413,7 @@ void DrawContext::Dispatch(const VC::DispatchPayload& p) {
+                         program_hash, words[0], words[1], words[2], words[3], words[4], words[5],
+                         words[6], words[7], input->desc.width, input->desc.height);
+                 });
+-            } else if (UpscaleNetwork(input_rect, output_rect, output_id)) {
++            } else if (UpscaleNetwork(input_rect, output_rect, output_id, program_hash)) {
+                 if (same_size) {
+                     const u64 count = SameSizeReplaced().Next() + 1;
+                     const auto upscaled = impl.upscaled_stage;
+diff --git a/src/video_core/renderer_vulkan/nvn/nvn_context.cpp b/src/video_core/renderer_vulkan/nvn/nvn_context.cpp
+index 1a13ed8..ffd2199 100644
+--- a/src/video_core/renderer_vulkan/nvn/nvn_context.cpp
++++ b/src/video_core/renderer_vulkan/nvn/nvn_context.cpp
+@@ -56,6 +56,16 @@
+ namespace Vulkan::Nvn {
+ namespace {
+
++// The tested XC:DE scene needs ~8 GiB with local copies. Leave a further 2 GiB for
++// heavier scenes, presentation and interpolation. Unknown budgets use the lean path.
++constexpr bool CanMirrorGeometry(u64 budget, u64 usage) {
++    return budget > usage && budget - usage >= (10ULL << 30);
++}
++static_assert(CanMirrorGeometry(11ULL << 30, 1ULL << 30));
++static_assert(!CanMirrorGeometry(8ULL << 30, 0));
++static_assert(!CanMirrorGeometry(12ULL << 30, 3ULL << 30));
++static_assert(!CanMirrorGeometry(0, 1));
++
+ /// The render pass the frames' framebuffers are made for: the window adapting filter's, so the
+ /// presentation passes can draw into them (framebuffers are only used with compatible render
+ /// passes).
+@@ -230,11 +240,17 @@ Context::Impl::Impl(const Device& device_, std::mutex& submit_mutex_,
+         cpu != nullptr && cpu[0] != '0') {
+         options.allow_conditional_rendering = false;
+     }
+-    // Experiment: CPU-accessible pools get device-local mirrors instead of imported host memory
+-    // (1-2 FPS in DK: every mirror range a draw binds is uploaded and ends the render pass).
+-    if (const char* no_import = std::getenv("EDEN_NX2_NVN_NO_HOST_IMPORT");
+-        no_import != nullptr && no_import[0] != '0') {
+-        options.allow_host_import = false;
++    if (const char* policy = std::getenv("EDEN_NX2_NVN_NO_HOST_IMPORT")) {
++        // Decide once, before any pool can be bound. Never change backing mid-frame.
++        const bool automatic = std::string_view{policy} == "auto";
++        const u64 budget = device.GetDeviceMemoryBudget();
++        const u64 usage = budget ? device.GetDeviceMemoryUsage() : 0;
++        if (automatic ? CanMirrorGeometry(budget, usage) : policy[0] != '0') {
++            options.allow_host_import = false;
++        }
++        LOG_INFO(Render_Vulkan, "[nvn] geometry protection: {} (policy {}, budget {} MiB, usage {} MiB)",
++                 options.allow_host_import ? "low-memory path" : "device-local copies",
++                 policy, budget >> 20, usage >> 20);
+     }
+     vma = device.CreateThreadSafeAllocator();
+     allocator = std::make_unique<MemoryAllocator>(device, vma);
+@@ -605,8 +621,20 @@ AliasTransferGpu* Context::Impl::AliasGpu() {
+     return alias_gpu.get();
+ }
+
++bool Context::Impl::FrameGenerationHasHeadroom() {
++    // TrimStorageCache samples the live Vulkan budget on the replay thread.
++    const bool limited = trim_device_excess != 0;
++    if (limited != frame_gen_memory_limited) {
++        frame_gen_memory_limited = limited;
++        LOG_INFO(Render_Vulkan, "[nvn] fg: {}",
++                 limited ? "paused while graphics memory is under pressure"
++                         : "graphics memory headroom restored");
++    }
++    return !limited;
++}
++
+ std::shared_ptr<SinkFsr3Fi> Context::Impl::FrameGenFsr3() {
+-    if (!SinkFsr3Fi::Enabled()) {
++    if (!SinkFsr3Fi::Enabled() || !FrameGenerationHasHeadroom()) {
+         return nullptr;
+     }
+     const std::scoped_lock lock{frame_gen_fsr3_mutex};
+@@ -889,6 +917,7 @@ void Context::Impl::Dispatch(Command& command) {
+             impl.ProcessSubmit(std::move(c));
+         }
+         void operator()(CmdSetTitle& c) const {
++            impl.xcde_switch2 = c.title_id == 0x0400ff500e34a001ULL;
+             impl.mario_kart_world = c.title_id == Settings::MarioKartWorldProgramId;
+             if (impl.mario_kart_world) {
+                 LOG_INFO(Render_Vulkan,
+diff --git a/src/video_core/renderer_vulkan/nvn/nvn_dlss.cpp b/src/video_core/renderer_vulkan/nvn/nvn_dlss.cpp
+index 6e6545d..64234ae 100644
+--- a/src/video_core/renderer_vulkan/nvn/nvn_dlss.cpp
++++ b/src/video_core/renderer_vulkan/nvn/nvn_dlss.cpp
+@@ -753,6 +753,19 @@ bool SinkDlss::Evaluate(vk::CommandBuffer cmd, const Inputs& in,
+         Fail("slEvaluateFeature (DLSS)", static_cast<int>(result));
+         return false;
+     }
++    constexpr auto tag_usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
++    if (in.frame_generation && !reset && in.depth.Valid() && in.motion_vectors.Valid() &&
++        (in.depth.usage & tag_usage) == tag_usage &&
++        (in.motion_vectors.usage & tag_usage) == tag_usage) {
++        // The native game's motion already includes camera motion. This probe uses the same
++        // constants as Super Resolution, pending verification of the unjittered camera matrices.
++        const std::array tag{sl::ResourceTag{&depth, sl::kBufferTypeDepth,
++                                 sl::ResourceLifecycle::eOnlyValidNow, &depth_area},
++                             sl::ResourceTag{&motion, sl::kBufferTypeMotionVectors,
++                                 sl::ResourceLifecycle::eOnlyValidNow, &motion_area}};
++        static_cast<void>(Streamline::TagFrameGenerationScene(cmd, in.present, index, *frame,
++                                                              constants, tag));
++    }
+     if (in.decode_srgb_output && EnsureDecodePass()) {
+         // The replaced network stores linear colour from its display-encoded input: decode
+         // DLSS's output in place (nvn_srgb_decode.comp), then hand it to the transfer read.
+@@ -925,8 +938,23 @@ VkImage SinkDlss::OutputImage(u32 viewport) const {
+                                                       : VkImage{VK_NULL_HANDLE};
+ }
+
++bool SinkDlss::TagPresentationHudless(vk::CommandBuffer cmd, u32 frame_index, const Image& scene) {
++    if (!scene.Valid()) {
++        return false;
++    }
++    sl::Resource resource = Resource(scene.image, scene.view, scene.format, scene.size, scene.usage);
++    const sl::Extent extent{scene.y, scene.x, scene.width, scene.height};
++    const sl::ResourceTag tag{&resource, sl::kBufferTypeHUDLessColor,
++                              sl::ResourceLifecycle::eOnlyValidNow, &extent};
++    return Streamline::TagFrameGenerationHudless(cmd, frame_index, tag);
++}
++
+ #else // EGLANTINE_STREAMLINE
+
++bool SinkDlss::TagPresentationHudless(vk::CommandBuffer, u32, const Image&) {
++    return false;
++}
++
+ std::shared_ptr<SinkDlss> SinkDlss::Create(const Device& device, MemoryAllocator& allocator) {
+     static_cast<void>(device);
+     static_cast<void>(allocator);
+diff --git a/src/video_core/renderer_vulkan/nvn/nvn_dlss.h b/src/video_core/renderer_vulkan/nvn/nvn_dlss.h
+index 3b7e54a..58d7c45 100644
+--- a/src/video_core/renderer_vulkan/nvn/nvn_dlss.h
++++ b/src/video_core/renderer_vulkan/nvn/nvn_dlss.h
+@@ -67,6 +67,7 @@ public:
+         f32 pre_exposure{1.0f};
+         /// The caller's history reset (the game's flag); the size/gap/feature rules add to it.
+         bool reset{};
++        bool frame_generation{}; ///< native game evaluation with real depth and motion
+         /// The Streamline viewport (one DLSS feature and history each); never 0.
+         u32 viewport{};
+         /// The sink's present counter: a gap of more than two presents resets the history, and
+@@ -74,6 +75,8 @@ public:
+         u64 present{};
+     };
+
++    static bool TagPresentationHudless(vk::CommandBuffer cmd, u32 frame_index, const Image& scene);
++
+     /// The sink evaluates DLSS (default off): EDEN_NVN_DLSS=1, or the NVN-HLE upscaler setting
+     /// when the variable is unset (Settings::NvnSinkDlss).
+     [[nodiscard]] static bool Enabled();
+diff --git a/src/video_core/renderer_vulkan/nvn/nvn_draw.h b/src/video_core/renderer_vulkan/nvn/nvn_draw.h
+index e57054b..d8082e2 100644
+--- a/src/video_core/renderer_vulkan/nvn/nvn_draw.h
++++ b/src/video_core/renderer_vulkan/nvn/nvn_draw.h
+@@ -160,6 +160,7 @@ public:
+     /// Creates the image and loads the guest contents on first use (outside a render pass only).
+     /// False: the image could not be created (the op must be dropped).
+     virtual bool HostEnsureContents(Storage& storage, bool will_overwrite) = 0;
++    virtual void HostCaptureXcdeScene(Texture&) {}
+     /// HostEnsureContents for a render target the pass is about to draw into. On the storage's
+     /// first use its image is filled from the guest bytes (zero-cleared when they cannot be
+     /// uploaded) instead of being left undefined: pixels the game never overwrites (partial
+@@ -689,7 +690,8 @@ private:
+     /// `output_id` is the storage image whose dimensions accepted output_rect; a network may bind
+     /// auxiliary images before its real output.
+     bool UpscaleNetwork(const VideoCore::Upscaler::Rect& input_rect,
+-                        const VideoCore::Upscaler::Rect& output_rect, u32 output_id);
++                        const VideoCore::Upscaler::Rect& output_rect, u32 output_id,
++                        u64 program_hash);
+     /// The backend the setting selects for a game's upscale stage (SelectBackend with the
+     /// device's tensor-core support, as the compute dispatch decides it).
+     [[nodiscard]] VideoCore::Upscaler::Backend SelectedUpscaleBackend(
+@@ -721,7 +723,8 @@ private:
+     /// (the caller then writes it with another stage). `input_rect_override` is DLAA's aligned
+     /// output-size crop; all other inputs and the output stay at the job's rectangles.
+     bool EvaluateDlss(const UpscaleJob& job, bool dlaa,
+-                      const VideoCore::Upscaler::Rect* input_rect_override = nullptr);
++                      const VideoCore::Upscaler::Rect* input_rect_override = nullptr,
++                      bool prepare_fi_only = false);
+     /// EDEN_NVN_SAME_SIZE_STAGE=dlaa: DLAA of a replaced 1:1 network, following the DLAA request
+     /// stages for the (possibly scaled twin) input size. False: the caller copies.
+     bool SameSizeDlaa(const UpscaleJob& job);
+diff --git a/src/video_core/renderer_vulkan/nvn/nvn_exec.cpp b/src/video_core/renderer_vulkan/nvn/nvn_exec.cpp
+index 81332ac..1b7306c 100644
+--- a/src/video_core/renderer_vulkan/nvn/nvn_exec.cpp
++++ b/src/video_core/renderer_vulkan/nvn/nvn_exec.cpp
+@@ -60,6 +60,9 @@
+ #include "video_core/shader_log.h"
+ #include "video_core/textures/decoders.h"
+ #include "video_core/upscaler.h"
++#ifdef EGLANTINE_STREAMLINE
++#include "video_core/vulkan_common/streamline.h"
++#endif
+
+ namespace Vulkan::Nvn {
+ namespace {
+@@ -390,7 +393,9 @@ public:
+     /// Copies the present source into the context's scratch image in its raw (UNORM) format. On
+     /// return the image is in the TRANSFER_SRC layout, or in GENERAL with a sampled view
+     /// (`sampled`: the presentation passes read it).
+-    VkImage RawPresentCopy(Storage& s, VkFormat raw_format, bool sampled = false);
++    VkImage RawPresentCopy(Storage& s, VkFormat raw_format, bool sampled = false,
++                           Context::Impl::PresentScratch* destination = nullptr);
++    void HostCaptureXcdeScene(Texture& texture) override;
+     /// A readback of the presented picture at a size of its own (captures, screenshots).
+     struct PictureReadback {
+         vk::Image image;
+@@ -1128,6 +1133,9 @@ private:
+     void SubmitSegments(std::span<const VkSemaphore> binary_signals);
+     bool RecordWindowFilter(Texture& texture, VkFormat source_format, const Frame& frame,
+                             const PixelRect& crop, const PixelRect& picture);
++    SinkDlss::Image RecordFilteredXcdeScene(const Frame& frame,
++                                          const Common::Rectangle<f32>& uv,
++                                          const PixelRect& picture);
+     void WarnUnsupportedPresentPasses(bool applied_filter);
+     /// Acquires `count` more frames, records the generated frames into them and lists them in
+     /// presentation order.
+@@ -6710,8 +6718,9 @@ Common::Hdr::Encoding PresentEncoding(VkFormat texture_format) {
+
+ } // namespace
+
+-VkImage Recorder::RawPresentCopy(Storage& s, VkFormat raw_format, bool sampled) {
+-    Context::Impl::PresentScratch& scratch = impl.present_scratch;
++VkImage Recorder::RawPresentCopy(Storage& s, VkFormat raw_format, bool sampled,
++                                 Context::Impl::PresentScratch* destination) {
++    Context::Impl::PresentScratch& scratch = destination ? *destination : impl.present_scratch;
+     if (!scratch.image || scratch.format != raw_format || scratch.width != s.extent.width ||
+         scratch.height != s.extent.height) {
+         if (scratch.image) {
+@@ -6795,6 +6804,42 @@ VkImage Recorder::RawPresentCopy(Storage& s, VkFormat raw_format, bool sampled)
+     return *scratch.image;
+ }
+
++void Recorder::HostCaptureXcdeScene(Texture& texture) {
++    bool needs_scene = FrameGenHudMaskEnabled();
++#ifdef EGLANTINE_STREAMLINE
++    needs_scene |= Streamline::FrameGenerationSceneToken(impl.presents_recorded).has_value();
++#endif
++    if (!needs_scene || !texture.storage ||
++        impl.logged_messages.contains("xcde-hudless-failed") ||
++        !impl.FrameGenerationHasHeadroom()) {
++        return;
++    }
++    if (const auto overlay = GetPresentOverlay(); overlay && overlay->BlocksFrameGeneration()) {
++        return;
++    }
++    Storage& source = *texture.storage;
++    if (!source.image || source.samples != VK_SAMPLE_COUNT_1_BIT ||
++        source.extent.width != texture.desc.width || source.extent.height != texture.desc.height) {
++        return;
++    }
++    const bool saved = track_writes;
++    track_writes = false;
++    PrepareImages({{&source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL}});
++    track_writes = saved;
++    try {
++        RawPresentCopy(source, UnormOfSrgb(source.host.format), true, &impl.xcde_hudless_scratch);
++        impl.xcde_hudless_present = impl.presents_recorded;
++        impl.xcde_hudless_storage = texture.storage;
++        if (impl.logged_messages.insert("xcde-hudless").second) {
++            LOG_INFO(Render_Vulkan, "[nvn] fg: captured Xenoblade scene before HUD, {}x{}",
++                     source.extent.width, source.extent.height);
++        }
++    } catch (const vk::Exception& error) {
++        impl.logged_messages.insert("xcde-hudless-failed");
++        LOG_WARNING(Render_Vulkan, "[nvn] fg: cannot capture scene before HUD: {}", error.what());
++    }
++}
++
+ bool Recorder::RecordWindowFilter(Texture& texture, VkFormat source_format, const Frame& frame,
+                                   const PixelRect& crop, const PixelRect& picture) {
+     Storage& source = *texture.storage;
+@@ -6896,6 +6941,95 @@ bool Recorder::RecordWindowFilter(Texture& texture, VkFormat source_format, cons
+     return true;
+ }
+
++SinkDlss::Image Recorder::RecordFilteredXcdeScene(const Frame& frame,
++                                                const Common::Rectangle<f32>& uv,
++                                                const PixelRect& picture) {
++    if (impl.window_fsr || impl.window_fsr3 || impl.window_sgsr ||
++        frame.source_encoding != Common::Hdr::Encoding::Srgb ||
++        impl.logged_messages.contains("xcde-filtered-scene-failed")) {
++        return {};
++    }
++    constexpr auto usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
++                           VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
++    const VkImageSubresourceRange color{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
++    try {
++        auto& scene = impl.xcde_filtered_scene;
++        if (!scene || scene->width != frame.width || scene->height != frame.height ||
++            scene->format != frame.format) {
++            auto replacement = std::make_shared<Frame>();
++            replacement->width = frame.width;
++            replacement->height = frame.height;
++            replacement->format = frame.format;
++            replacement->image = impl.allocator->CreateImage(VkImageCreateInfo{
++                .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
++                .imageType = VK_IMAGE_TYPE_2D,
++                .format = frame.format,
++                .extent = {frame.width, frame.height, 1},
++                .mipLevels = 1,
++                .arrayLayers = 1,
++                .samples = VK_SAMPLE_COUNT_1_BIT,
++                .tiling = VK_IMAGE_TILING_OPTIMAL,
++                .usage = usage,
++                .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
++            });
++            const auto& device = impl.device.GetLogical();
++            replacement->image_view = device.CreateImageView(VkImageViewCreateInfo{
++                .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
++                .image = *replacement->image,
++                .viewType = VK_IMAGE_VIEW_TYPE_2D,
++                .format = frame.format,
++                .subresourceRange = color,
++            });
++            const VkImageView view = *replacement->image_view;
++            replacement->framebuffer = device.CreateFramebuffer(VkFramebufferCreateInfo{
++                .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
++                .renderPass = impl.window_filter->GetRenderPass(),
++                .attachmentCount = 1,
++                .pAttachments = &view,
++                .width = frame.width,
++                .height = frame.height,
++                .layers = 1,
++            });
++            scene = std::move(replacement);
++        }
++        // Do not write the reusable image until the previous interpolation has read it.
++        const VkMemoryBarrier ready{
++            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
++            .srcAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
++            .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
++        };
++        Cmd().PipelineBarrier(ALL_STAGES, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, ready);
++        auto descriptors = impl.window_filter->RecordTexture(
++            Cmd(), *scene, *impl.xcde_hudless_scratch.view, uv,
++            {picture.x, picture.y, picture.x + picture.width, picture.y + picture.height});
++        const VkMemoryBarrier written{
++            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
++            .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
++            .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT,
++        };
++        Cmd().PipelineBarrier(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, ALL_STAGES, 0, written);
++        if (descriptors) {
++            flight.keepalive.push_back(std::move(descriptors));
++        }
++        flight.keepalive.push_back(scene);
++        return SinkDlss::Image{
++            .image = *scene->image,
++            .view = *scene->image_view,
++            .format = scene->format,
++            .usage = usage,
++            .size = {scene->width, scene->height},
++            .x = picture.x,
++            .y = picture.y,
++            .width = picture.width,
++            .height = picture.height,
++        };
++    } catch (const vk::Exception& exception) {
++        impl.logged_messages.insert("xcde-filtered-scene-failed");
++        LOG_WARNING(Render_Vulkan, "[nvn] fg: cannot filter the scene before HUD: {}", exception.what());
++        return {};
++    }
++}
++
+ void Recorder::WarnUnsupportedPresentPasses(bool applied_filter) {
+     auto settings = CurrentPresentSettings();
+     if (applied_filter) {
+@@ -7273,6 +7407,9 @@ void Recorder::RecordPresent(Texture& texture, Frame& frame, std::vector<Frame*>
+     // interpolates the game's picture only. `picture_rect` is where it lies in the frame (the
+     // letterbox is copied, not interpolated). impl.presents_recorded is still the value the
+     // upscaler's Prepare of this present's scene got (it is counted further down).
++    const auto overlay = GetPresentOverlay();
++    const bool overlay_interactive = overlay && overlay->BlocksFrameGeneration();
++    frame.nvidia_frame_generation_token.reset();
+     size_t generated_count = 0;
+     if (impl.present_frame_gen) {
+         PresentRecording recording{
+@@ -7284,12 +7421,52 @@ void Recorder::RecordPresent(Texture& texture, Frame& frame, std::vector<Frame*>
+                 },
+             .keepalive = &flight.keepalive,
+         };
+-        const std::shared_ptr<SinkFsr3Fi> generator = impl.FrameGenFsr3();
++        std::optional<u32> nvidia_scene_token;
++#ifdef EGLANTINE_STREAMLINE
++        if (!overlay_interactive && picture_rect.x == 0 && picture_rect.y == 0 &&
++            picture_rect.width == frame.width && picture_rect.height == frame.height &&
++            impl.present_target->SwapchainImageFormat() == static_cast<s32>(frame.format) &&
++            Streamline::FrameGenerationReady() && impl.FrameGenerationHasHeadroom()) {
++            nvidia_scene_token = Streamline::FrameGenerationSceneToken(impl.presents_recorded);
++        }
++#endif
++        const bool paused = overlay_interactive ||
++                            (Settings::NvnFrameGenFsr3() && !impl.FrameGenerationHasHeadroom());
++        const std::shared_ptr<SinkFsr3Fi> generator = paused ? nullptr : impl.FrameGenFsr3();
+         // The game's HUD layer, when a blended draw went into it in this present (the rule and
+         // the recording: DrawContext::TemporalBeforeDraw): made readable here as the window
+         // filter's source is (GENERAL, after its writers, the game's texture left as it is).
+         PresentFrameGen::HudLayer hud{};
+-        if (generator && impl.fg_hud_layer_present == impl.presents_recorded &&
++        const bool scene_captured = (generator || nvidia_scene_token) && impl.xcde_switch2 &&
++                                    impl.xcde_hudless_present == impl.presents_recorded;
++        const bool same_source = scene_captured && impl.xcde_hudless_storage.lock().get() == &s;
++        if (same_source && frame.source_encoding == Common::Hdr::Encoding::Srgb) {
++            hud.flip_rows =
++                PresentFlipsRows(impl.device_window_origin.load(std::memory_order_relaxed));
++            const auto width = static_cast<f32>(s.extent.width);
++            const auto height = static_cast<f32>(s.extent.height);
++            if (through_passes) {
++                Common::Rectangle<f32> uv{
++                    crop_rect.x / width, crop_rect.y / height,
++                    (crop_rect.x + crop_rect.width) / width, (crop_rect.y + crop_rect.height) / height,
++                };
++                if (hud.flip_rows) {
++                    std::swap(uv.top, uv.bottom);
++                }
++                hud.filtered_scene = RecordFilteredXcdeScene(frame, uv, picture_rect);
++                hud.scene_color = hud.filtered_scene.Valid();
++            } else if (present_filter == VK_FILTER_LINEAR) {
++                hud.view = *impl.xcde_hudless_scratch.view;
++                hud.scene_color = true;
++                hud.scene_uv = {crop_rect.x / width, crop_rect.y / height,
++                                crop_rect.width / width, crop_rect.height / height};
++            }
++        } else if (scene_captured && impl.logged_messages.insert("xcde-hudless-mismatch").second) {
++            LOG_INFO(Render_Vulkan,
++                     "[nvn] fg: skipped pre-HUD scene: same render target {}, window filter {}, "
++                     "crop ({}, {}) {}x{} of {}x{}", same_source, through_passes, crop_rect.x,
++                     crop_rect.y, crop_rect.width, crop_rect.height, s.extent.width, s.extent.height);
++        } else if (generator && impl.fg_hud_layer_present == impl.presents_recorded &&
+             impl.draw_resources && FrameGenHudMaskEnabled()) {
+             const std::shared_ptr<Texture> layer = impl.fg_hud_layer.lock();
+             if (layer && layer->storage && layer->storage->image &&
+@@ -7315,14 +7492,24 @@ void Recorder::RecordPresent(Texture& texture, Frame& frame, std::vector<Frame*>
+                 }
+             }
+         }
++        if (nvidia_scene_token && hud.scene_color) {
++            const SinkDlss::Image scene = hud.filtered_scene.Valid()
++                ? hud.filtered_scene
++                : impl.present_frame_gen->RecordHudless(Cmd(), impl.device, *impl.allocator,
++                                                        frame, picture_rect, hud, flight.keepalive);
++            if (SinkDlss::TagPresentationHudless(Cmd(), *nvidia_scene_token, scene)) {
++                frame.nvidia_frame_generation_token = nvidia_scene_token;
++            }
++        }
+         generated_count = impl.present_frame_gen->Process(
+             generator, impl.device, *impl.allocator, frame, picture_rect, hud,
+-            impl.presents_recorded, recording, impl.present_target->MaxExtraFrames());
++            impl.presents_recorded, recording,
++            paused || frame.nvidia_frame_generation_token || (impl.xcde_switch2 && !hud.scene_color)
++                ? 0 : impl.present_target->MaxExtraFrames());
+     }
+
+     // Galaxia's in-game overlay goes over the final picture, after frame generation read it.
+     const auto record_overlay = [&](Frame& target) {
+-        const auto overlay = GetPresentOverlay();
+         if (!overlay || !target.framebuffer) {
+             return;
+         }
+diff --git a/src/video_core/renderer_vulkan/nvn/nvn_frame_gen.cpp b/src/video_core/renderer_vulkan/nvn/nvn_frame_gen.cpp
+index abd7fa9..de8d8d7 100644
+--- a/src/video_core/renderer_vulkan/nvn/nvn_frame_gen.cpp
++++ b/src/video_core/renderer_vulkan/nvn/nvn_frame_gen.cpp
+@@ -41,11 +41,13 @@ struct HudConstants {
+     std::array<s32, 2> rect_size;
+     u32 flags;
+     f32 threshold;
++    std::array<f32, 4> scene_uv;
+ };
+-static_assert(sizeof(HudConstants) == 32);
++static_assert(sizeof(HudConstants) == 48);
+ constexpr u32 HUD_FLAG_LAYER = 1u;
+ constexpr u32 HUD_FLAG_FLIP_ROWS = 2u;
+ constexpr u32 HUD_FLAG_DEBUG = 4u;
++constexpr u32 HUD_FLAG_SCENE_COLOR = 8u;
+
+ /// Frame time given to the generator when the measured one is not plausible.
+ constexpr f32 DEFAULT_FRAME_TIME_MS = 16.667f;
+@@ -148,6 +150,11 @@ size_t PresentFrameGen::Process(const std::shared_ptr<SinkFsr3Fi>& generator,
+                                 const PresentRecording& recording, size_t max_extra_frames) {
+     active_this_present = false;
+     current.reset();
++    if (max_extra_frames == 0) {
++        // Resume with fresh interpolation history after menus or an unavailable output surface.
++        was_active = false;
++        return 0;
++    }
+     // The switch is Settings::NvnFrameGenFsr3(): the developer variable EDEN_NVN_FRAME_GEN=1
+     // only. The frame_gen setting does not turn it on and is reported once per type.
+     const bool requested = Settings::NvnFrameGenFsr3();
+@@ -253,7 +260,8 @@ size_t PresentFrameGen::Process(const std::shared_ptr<SinkFsr3Fi>& generator,
+     // drawn in this present, and for HUD_HOLD_PRESENTS presents after the last one as a plain
+     // copy of the frame, so the generator (which resets when it comes or goes) does not flip
+     // between the two modes while a HUD flickers.
+-    const bool layer_now = hud.view != VK_NULL_HANDLE && FrameGenHudMaskEnabled();
++    const bool layer_now = (hud.view != VK_NULL_HANDLE || hud.filtered_scene.Valid()) &&
++                           FrameGenHudMaskEnabled();
+     if (layer_now) {
+         ++stats.window_hud_layer;
+         hud_hold = HUD_HOLD_PRESENTS;
+@@ -270,12 +278,18 @@ size_t PresentFrameGen::Process(const std::shared_ptr<SinkFsr3Fi>& generator,
+         }
+     } else if (hud_wanted && !hud_failed) {
+         const HudLayer layer = layer_now ? hud : HudLayer{};
+-        in.hudless = RecordHudless(cmdbuf, device, allocator, frame, picture, layer,
+-                                   *recording.keepalive);
++        in.hudless = layer.filtered_scene.Valid()
++                         ? layer.filtered_scene
++                         : RecordHudless(cmdbuf, device, allocator, frame, picture, layer,
++                                          *recording.keepalive);
+         if (in.hudless.Valid()) {
+             ++stats.window_hudless;
+         }
+     }
++    if (hud.scene_color && !in.hudless.Valid()) {
++        was_active = false;
++        return 0;
++    }
+     in.frame_time_ms = frame_time_ms;
+     in.reset = reset;
+     in.present = present;
+@@ -320,10 +334,6 @@ size_t PresentFrameGen::Process(const std::shared_ptr<SinkFsr3Fi>& generator,
+     if (show == Show::Real) {
+         return 0;
+     }
+-    if (max_extra_frames == 0) {
+-        ++stats.acquire_failed;
+-        return 0;
+-    }
+     current = generator;
+     return 1;
+ }
+@@ -603,8 +613,10 @@ SinkDlss::Image PresentFrameGen::RecordHudless(vk::CommandBuffer cmdbuf, const D
+                       static_cast<s32>((std::max)(picture.height, 1u))},
+         .flags = (layer ? HUD_FLAG_LAYER : 0u) |
+                  (layer && hud.flip_rows ? HUD_FLAG_FLIP_ROWS : 0u) |
++                 (layer && hud.scene_color ? HUD_FLAG_SCENE_COLOR : 0u) |
+                  (hud_debug ? HUD_FLAG_DEBUG : 0u),
+         .threshold = HUD_ALPHA_THRESHOLD,
++        .scene_uv = hud.scene_uv,
+     };
+     cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *hud_pass->pipeline);
+     cmdbuf.PushDescriptorSetKHR(VK_PIPELINE_BIND_POINT_COMPUTE, *hud_pass->pipeline_layout, 0,
+diff --git a/src/video_core/renderer_vulkan/nvn/nvn_frame_gen.h b/src/video_core/renderer_vulkan/nvn/nvn_frame_gen.h
+index 6a9c611..b320e5a 100644
+--- a/src/video_core/renderer_vulkan/nvn/nvn_frame_gen.h
++++ b/src/video_core/renderer_vulkan/nvn/nvn_frame_gen.h
+@@ -118,6 +118,9 @@ public:
+     struct HudLayer {
+         VkImageView view{};
+         bool flip_rows{}; ///< the present flips the picture's rows (the layer's are the source's)
++        bool scene_color{}; ///< view contains the 3D picture before HUD compositing
++        std::array<f32, 4> scene_uv{0.0f, 0.0f, 1.0f, 1.0f}; ///< crop origin and size
++        SinkDlss::Image filtered_scene{}; ///< scene already sized and filtered like the real frame
+     };
+
+     /// Records Generate into `recording.cmdbuf` for `frame` (GENERAL, its final picture without
+@@ -152,6 +155,13 @@ public:
+     /// the number of frames GenerateFrames made. All defaults while generation is off.
+     [[nodiscard]] HandOver PlanHandOver(size_t generated_count);
+
++    /// Share the same SDR scene transform with Streamline (both consumers require the
++    /// HUD-less scene to match the presented frame's dimensions and colour encoding).
++    SinkDlss::Image RecordHudless(vk::CommandBuffer cmdbuf, const Device& device,
++                                 MemoryAllocator& allocator, const Frame& frame,
++                                 const PixelRect& picture, const HudLayer& hud,
++                                 std::vector<std::shared_ptr<void>>& keepalive);
++
+     /// Brackets the queue submission of the frame. No-ops.
+     void RenderSubmitStart() {}
+     void RenderSubmitEnd() {}
+@@ -162,12 +172,6 @@ private:
+     struct HudImages;
+
+     void LogStats();
+-    /// The HUD-less picture of `frame` into hud_images (frame format and size, GENERAL); invalid
+-    /// when it cannot be made (logged once).
+-    SinkDlss::Image RecordHudless(vk::CommandBuffer cmdbuf, const Device& device,
+-                                  MemoryAllocator& allocator, const Frame& frame,
+-                                  const PixelRect& picture, const HudLayer& hud,
+-                                  std::vector<std::shared_ptr<void>>& keepalive);
+     bool EnsureHudPass(const Device& device);
+
+     NotAppliedWarning not_applied_warning;
+diff --git a/src/video_core/renderer_vulkan/nvn/nvn_impl.h b/src/video_core/renderer_vulkan/nvn/nvn_impl.h
+index 23f6317..12f75c5 100644
+--- a/src/video_core/renderer_vulkan/nvn/nvn_impl.h
++++ b/src/video_core/renderer_vulkan/nvn/nvn_impl.h
+@@ -934,8 +934,10 @@ struct Context::Impl {
+     std::mutex frame_gen_fsr3_mutex;
+     std::shared_ptr<SinkFsr3Fi> frame_gen_fsr3;
+     bool frame_gen_fsr3_refused{}; ///< Create returned null or the generator failed: not again
++    bool frame_gen_memory_limited{};
+     /// The generator while Settings::NvnFrameGenFsr3() holds and it can run; null otherwise.
+     [[nodiscard]] std::shared_ptr<SinkFsr3Fi> FrameGenFsr3();
++    [[nodiscard]] bool FrameGenerationHasHeadroom();
+     std::optional<VkExtent2D> upscaler_fsr_extent;
+     std::optional<VkExtent2D> final_fsr_extent;
+     std::optional<HostImporter> importer;
+@@ -1569,7 +1571,11 @@ struct Context::Impl {
+         VkFormat format{VK_FORMAT_UNDEFINED};
+         u32 width{};
+         u32 height{};
+-    } present_scratch;
++    } present_scratch, xcde_hudless_scratch;
++    bool xcde_switch2{};
++    u64 xcde_hudless_present{~u64{0}};
++    std::weak_ptr<Storage> xcde_hudless_storage;
++    std::shared_ptr<Frame> xcde_filtered_scene;
+     std::shared_ptr<WindowAdaptPass> window_filter;
+     Settings::ScalingFilter window_filter_setting{static_cast<Settings::ScalingFilter>(~0u)};
+     VkFormat window_filter_format{VK_FORMAT_UNDEFINED};
+diff --git a/src/video_core/renderer_vulkan/nvn/nvn_storage.cpp b/src/video_core/renderer_vulkan/nvn/nvn_storage.cpp
+index e1175e7..82d885f 100644
+--- a/src/video_core/renderer_vulkan/nvn/nvn_storage.cpp
++++ b/src/video_core/renderer_vulkan/nvn/nvn_storage.cpp
+@@ -1695,15 +1695,18 @@ void Context::Impl::TrimStorageCache(bool at_present) {
+             evict(candidate.key, Reason::Superseded);
+         }
+     }
+-    // Then the storages that hold guest bytes (the next use uploads them again).
+-    std::sort(from_guest.begin(), from_guest.end(), by_age);
+-    for (const Candidate& candidate : from_guest) {
+-        if (storage_cache_bytes <= target) {
+-            break;
+-        }
+-        const auto it = storage_cache.find(candidate.key);
+-        if (it != storage_cache.end() && !kept_under_budget(*it->second)) {
+-            evict(candidate.key, Reason::Budget);
++    // Guest uploads only need LRU sorting if the render targets above did not meet the target.
++    // The age-based pass below inspects every candidate regardless of order.
++    if (storage_cache_bytes > target) {
++        std::sort(from_guest.begin(), from_guest.end(), by_age);
++        for (const Candidate& candidate : from_guest) {
++            if (storage_cache_bytes <= target) {
++                break;
++            }
++            const auto it = storage_cache.find(candidate.key);
++            if (it != storage_cache.end() && !kept_under_budget(*it->second)) {
++                evict(candidate.key, Reason::Budget);
++            }
+         }
+     }
+     // Under the budget too: render targets nothing used for `trim_age_presents` that cost nothing
+diff --git a/src/video_core/renderer_vulkan/nvn/nvn_upscale.cpp b/src/video_core/renderer_vulkan/nvn/nvn_upscale.cpp
+index 34f355c..d38b7b2 100644
+--- a/src/video_core/renderer_vulkan/nvn/nvn_upscale.cpp
++++ b/src/video_core/renderer_vulkan/nvn/nvn_upscale.cpp
+@@ -40,6 +40,10 @@
+ #include "video_core/surface.h"
+ #include "video_core/upscaler.h"
+ #include "video_core/vulkan_common/cooperative_matrix.h"
++#ifdef EGLANTINE_STREAMLINE
++#include "video_core/renderer_vulkan/present_overlay.h"
++#include "video_core/vulkan_common/streamline.h"
++#endif
+
+ namespace Vulkan::Nvn {
+
+@@ -209,7 +213,8 @@ void NoteUpscale(Context::Impl& impl, const auto& job, const char* stage) {
+ } // namespace
+
+ bool DrawContext::EvaluateDlss(const UpscaleJob& job, bool dlaa,
+-                               const VideoCore::Upscaler::Rect* input_rect_override) {
++                               const VideoCore::Upscaler::Rect* input_rect_override,
++                               bool prepare_fi_only) {
+     // EDEN_NVN_DLSS_TEMPORAL=1, a replaced network: every return before the evaluation tells
+     // the temporal inputs DLSS did not take this present (no jitter, no camera pair after it).
+     const bool temporal_job = temporal && job.host_inputs && !job.game_dlss;
+@@ -226,7 +231,7 @@ bool DrawContext::EvaluateDlss(const UpscaleJob& job, bool dlaa,
+     const bool fsr3_chosen = SinkFsr3::Enabled();
+     static const int fsr3_env = EnvOverride("EDEN_NVN_FSR3");
+     bool use_fsr3 = fsr3_chosen;
+-    if (!use_fsr3) {
++    if (!prepare_fi_only && !use_fsr3) {
+         // Off unless the sink's DLSS is on (SinkDlss::Enabled): the caller's FSR1 / bilinear
+         // stage writes the output, as before.
+         if (!SinkDlss::Enabled()) {
+@@ -249,7 +254,7 @@ bool DrawContext::EvaluateDlss(const UpscaleJob& job, bool dlaa,
+             use_fsr3 = true;
+         }
+     }
+-    if (use_fsr3) {
++    if (!prepare_fi_only && use_fsr3) {
+         if (sink_fsr3_refused) {
+             return not_evaluated();
+         }
+@@ -359,10 +364,18 @@ bool DrawContext::EvaluateDlss(const UpscaleJob& job, bool dlaa,
+                                : job.auto_exposure || (in.hdr && job.exposure.texture != nullptr));
+     in.pre_exposure = !job.host_inputs && job.pre_exposure > 0.0f ? job.pre_exposure : 1.0f;
+     in.reset = job.reset;
+-    in.viewport = job.viewport != 0 ? job.viewport
++    in.viewport = prepare_fi_only || job.viewport != 0 ? job.viewport
+                   : use_fsr3        ? sink_fsr3->NetworkViewport()
+                                     : sink_dlss->NetworkViewport();
+     in.present = impl.presents_recorded;
++#ifdef EGLANTINE_STREAMLINE
++    in.frame_generation = impl.xcde_switch2 && job.game_dlss && Streamline::FrameGenerationReady() &&
++                          impl.FrameGenerationHasHeadroom();
++    if (in.frame_generation) {
++        const auto overlay = GetPresentOverlay();
++        in.frame_generation = !overlay || !overlay->BlocksFrameGeneration();
++    }
++#endif
+
+     // Object masks for the camera motion (SinkTemporal::ObjectMask; only for a camera layout with
+     // them, ObjectMaskMode): of this present's candidate passes (DrawContext::TemporalBeforeDraw),
+@@ -462,9 +475,9 @@ bool DrawContext::EvaluateDlss(const UpscaleJob& job, bool dlaa,
+             in.depth_inverted = frame.depth_inverted;
+         }
+     }
+-    const bool evaluated =
+-        use_fsr3 ? sink_fsr3->Evaluate(host->HostCmd(), in, host->HostFlight().keepalive)
+-                 : sink_dlss->Evaluate(host->HostCmd(), in, host->HostFlight().keepalive);
++    const bool evaluated = !prepare_fi_only &&
++        (use_fsr3 ? sink_fsr3->Evaluate(host->HostCmd(), in, host->HostFlight().keepalive)
++                  : sink_dlss->Evaluate(host->HostCmd(), in, host->HostFlight().keepalive));
+     // AMD FSR 3.1 frame generation (nvn_fsr3_fi.h): the scene's depth and motion are valid only
+     // here, so its scene passes are recorded now, with the inputs exactly as the upscaler got
+     // them; also when the upscaler failed (the caller's fallback stage still writes the picture).
+@@ -507,6 +520,10 @@ bool DrawContext::EvaluateDlss(const UpscaleJob& job, bool dlaa,
+     vertex_input_set = false;
+     fixed_state_set = false;
+     host->HostMarkWritten();
++    if (prepare_fi_only) {
++        // Motion and depth were consumed, but the spatial upscaler must write colour.
++        return false;
++    }
+     if (!evaluated) {
+         if (use_fsr3) {
+             sink_fsr3_refused = sink_fsr3->Failed();
+@@ -717,8 +734,27 @@ bool DrawContext::RunUpscale(const UpscaleJob& job, const char*& stage) {
+         backend = force_network_stage == 1 ? VideoCore::Upscaler::Backend::Fsr
+                                            : VideoCore::Upscaler::Backend::Bilinear;
+     }
++    // XC:DE also asks for DLSS directly, before the 1080p -> 4K network. Respect
++    // the player's choice on both passes. A refused DLSS request would silently
++    // sharpen the first pass with FSR1 even in Copy mode.
++    if (impl.xcde_switch2 && job.game_dlss && !Settings::NvnSinkTemporalUpscaler()) {
++        if (Settings::NvnBilinearUpscale()) {
++            backend = VideoCore::Upscaler::Backend::Bilinear;
++        } else if (Settings::values.nvn_upscaler.GetValue() == Settings::NvnUpscaler::Fsr1) {
++            backend = VideoCore::Upscaler::Backend::Fsr;
++        }
++    }
+     const bool dlss_requested = backend == VideoCore::Upscaler::Backend::Dlss ||
+                                 backend == VideoCore::Upscaler::Backend::Dlaa;
++    // FSR interpolation needs the game's motion vectors even with spatial scaling.
++    // The later 4K pass has neither the scene motion nor its depth.
++    if (impl.xcde_switch2 && job.game_dlss && !dlss_requested && Settings::NvnFrameGenFsr3() &&
++        impl.FrameGenerationHasHeadroom()) {
++        const auto overlay = GetPresentOverlay();
++        if (!overlay || !overlay->BlocksFrameGeneration()) {
++            static_cast<void>(EvaluateDlss(job, false, nullptr, true));
++        }
++    }
+     bool dlaa_input_too_large = false;
+     // The stage that actually writes the output: DLSS when it can evaluate; otherwise FSR1 for
+     // FSR and for a DLSS request that cannot run (unsupported device, missing runtime, a failed
+@@ -881,7 +917,8 @@ bool DrawContext::ComputeProgramUsesTensorMath(u64 hash, const std::vector<u8>&
+ }
+
+ bool DrawContext::UpscaleNetwork(const VideoCore::Upscaler::Rect& input_rect,
+-                                 const VideoCore::Upscaler::Rect& output_rect, u32 output_id) {
++                                 const VideoCore::Upscaler::Rect& output_rect, u32 output_id,
++                                 u64 program_hash) {
+     const StageBindings& bound = stages[STAGE_COMPUTE];
+     if (bound.combined.empty()) {
+         return false;
+@@ -1177,6 +1214,14 @@ bool DrawContext::UpscaleNetwork(const VideoCore::Upscaler::Rect& input_rect,
+     } else if (!RunUpscale(job, stage)) {
+         return false;
+     }
++    // XC:DE draws the minimap and later HUD elements directly onto this full-size result.
++    constexpr u64 XCDE_FINAL_UPSCALE = 0xd9aebf9ba6b97628ULL;
++    if (impl.xcde_switch2 && program_hash == XCDE_FINAL_UPSCALE && job.output.texture == output.get() &&
++        job.output.level == 0 && job.output.layer == 0 &&
++        output_rect.x == 0 && output_rect.y == 0 &&
++        output_rect.width == output->desc.width && output_rect.height == output->desc.height) {
++        host->HostCaptureXcdeScene(*output);
++    }
+     NoteUpscale(impl, job, stage);
+     LogNetworkReplacement(stage, job.input_rect, job.output_rect, basis);
+     return true;
+diff --git a/src/video_core/renderer_vulkan/present_overlay.h b/src/video_core/renderer_vulkan/present_overlay.h
+index f8187b3..6e9a700 100644
+--- a/src/video_core/renderer_vulkan/present_overlay.h
++++ b/src/video_core/renderer_vulkan/present_overlay.h
+@@ -41,6 +41,9 @@ public:
+
+     virtual ~PresentOverlay() = default;
+
++    /// Interactive overlays need a single input and draw pass per game frame.
++    virtual bool BlocksFrameGeneration() const { return false; }
++
+     /// Replay thread, once per presented frame, into the frame's command buffer. The image is in
+     /// GENERAL and must be left in GENERAL; the overlay orders itself against the commands before
+     /// and after it with its own barriers.
+diff --git a/src/video_core/renderer_vulkan/vk_present_manager.cpp b/src/video_core/renderer_vulkan/vk_present_manager.cpp
+index 147b45b..ff3df8f 100644
+--- a/src/video_core/renderer_vulkan/vk_present_manager.cpp
++++ b/src/video_core/renderer_vulkan/vk_present_manager.cpp
+@@ -695,7 +695,9 @@ void PresentManager::CopyToSwapchainImpl(Frame* frame) {
+     }
+
+     // Present
+-    swapchain.Present(render_semaphore);
++    const auto nvidia_frame = extent.width == frame->width && extent.height == frame->height
++                                  ? frame->nvidia_frame_generation_token : std::nullopt;
++    swapchain.Present(render_semaphore, nvidia_frame);
+ }
+
+ } // namespace Vulkan
+diff --git a/src/video_core/renderer_vulkan/vk_present_manager.h b/src/video_core/renderer_vulkan/vk_present_manager.h
+index afc0c20..54825bf 100644
+--- a/src/video_core/renderer_vulkan/vk_present_manager.h
++++ b/src/video_core/renderer_vulkan/vk_present_manager.h
+@@ -10,6 +10,7 @@
+ #include <chrono>
+ #include <condition_variable>
+ #include <mutex>
++#include <optional>
+ #include <boost/container/deque.hpp>
+
+ #include "common/common_types.h"
+@@ -62,6 +63,7 @@ struct Frame {
+     /// A made frame (not a game frame): nvn-hle does not count it as a displayed frame
+     /// (EmuWindow::OnFrameDisplayed advances TAS input once per game frame).
+     bool generated{};
++    std::optional<u32> nvidia_frame_generation_token;
+ };
+
+ class PresentManager {
+diff --git a/src/video_core/renderer_vulkan/vk_swapchain.cpp b/src/video_core/renderer_vulkan/vk_swapchain.cpp
+index 0591ef5..5066818 100644
+--- a/src/video_core/renderer_vulkan/vk_swapchain.cpp
++++ b/src/video_core/renderer_vulkan/vk_swapchain.cpp
+@@ -21,6 +21,9 @@
+ #include "video_core/vulkan_common/vulkan_device.h"
+ #include "video_core/vulkan_common/vulkan_wrapper.h"
+ #include "vulkan/vulkan_core.h"
++#ifdef EGLANTINE_STREAMLINE
++#include "video_core/vulkan_common/streamline.h"
++#endif
+
+ namespace Vulkan {
+
+@@ -69,6 +72,13 @@ VkSurfaceFormatKHR ChooseSwapSurfaceFormat(vk::Span<VkSurfaceFormatKHR> formats,
+
+ static VkPresentModeKHR ChooseSwapPresentMode(bool has_imm, bool has_mailbox,
+                                               bool has_fifo_relaxed) {
++#ifdef EGLANTINE_STREAMLINE
++    // Streamline treats Mailbox as a non-zero sync interval on this Vulkan path.
++    // Leave the saved preference untouched for normal, FSR and unsupported runs.
++    if (has_imm && Streamline::FrameGenerationReady()) {
++        return VK_PRESENT_MODE_IMMEDIATE_KHR;
++    }
++#endif
+     // Mailbox doesn't lock the application like FIFO (vsync)
+     // FIFO present mode locks the framerate to the monitor's refresh rate
+     Settings::VSyncMode setting = [has_imm, has_mailbox]() {
+@@ -283,7 +293,8 @@ bool Swapchain::AcquireNextImage(bool renderer_paced) {
+     return is_outdated;
+ }
+
+-void Swapchain::Present(VkSemaphore render_semaphore) {
++void Swapchain::Present(VkSemaphore render_semaphore,
++                        [[maybe_unused]] std::optional<u32> nvidia_frame_generation_token) {
+     const auto present_queue{device.GetPresentQueue()};
+     const VkPresentInfoKHR present_info{
+         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+@@ -296,6 +307,9 @@ void Swapchain::Present(VkSemaphore render_semaphore) {
+         .pResults = nullptr,
+     };
+     std::scoped_lock lock{scheduler.submit_mutex};
++#ifdef EGLANTINE_STREAMLINE
++    Streamline::FrameGenerationBeforePresent(nvidia_frame_generation_token, extent);
++#endif
+     switch (const VkResult result = present_queue.Present(present_info)) {
+     case VK_SUCCESS:
+         break;
+@@ -312,6 +326,9 @@ void Swapchain::Present(VkSemaphore render_semaphore) {
+         LOG_CRITICAL(Render_Vulkan, "Failed to present with error {}", string_VkResult(result));
+         break;
+     }
++#ifdef EGLANTINE_STREAMLINE
++    Streamline::FrameGenerationAfterPresent(nvidia_frame_generation_token);
++#endif
+     ++frame_index;
+     if (frame_index >= image_count) {
+         frame_index = 0;
+diff --git a/src/video_core/renderer_vulkan/vk_swapchain.h b/src/video_core/renderer_vulkan/vk_swapchain.h
+index 0c45225..eae7f75 100644
+--- a/src/video_core/renderer_vulkan/vk_swapchain.h
++++ b/src/video_core/renderer_vulkan/vk_swapchain.h
+@@ -6,6 +6,7 @@
+
+ #pragma once
+
++#include <optional>
+ #include <vector>
+
+ #include "common/common_types.h"
+@@ -66,7 +67,7 @@ public:
+     }
+
+     /// Presents the rendered image to the swapchain.
+-    void Present(VkSemaphore render_semaphore);
++    void Present(VkSemaphore render_semaphore, std::optional<u32> nvidia_frame_generation_token = {});
+
+     /// Returns true when the swapchain needs to be recreated.
+     bool NeedsRecreation() const {
+diff --git a/src/video_core/vulkan_common/streamline.cpp b/src/video_core/vulkan_common/streamline.cpp
+index bec7feb..ec797f4 100644
+--- a/src/video_core/vulkan_common/streamline.cpp
++++ b/src/video_core/vulkan_common/streamline.cpp
+@@ -23,6 +23,8 @@
+ #include "video_core/vulkan_common/streamline_api.h"
+
+ #include <sl_security.h>
++#include <sl_dlss_g.h>
++#include <sl_reflex.h>
+
+ #include <softpub.h>
+ #include <wintrust.h>
+@@ -49,6 +51,19 @@ struct State {
+     std::vector<std::string> device_extensions;
+     bool started{};
+     bool attached{};
++    u32 requested_multiplier{};
++    FrameGenerationInstanceHooks fg_instance{};
++    PFun_slDLSSGSetOptions* fg_options{};
++    PFun_slDLSSGGetState* fg_state{};
++    PFun_slPCLSetMarker* pcl_marker{};
++    PFun_slReflexSleep* reflex_sleep{};
++    u32 fg_limit{};
++    u32 fg_min_dimension{};
++    bool fg_on{};
++    u64 fg_scene_present{~u64{0}};
++    u32 fg_scene_token{};
++    u32 fg_presents{};
++    u32 fg_shown{};
+ };
+
+ State& GetState() {
+@@ -89,6 +104,25 @@ bool NvnSinkWantsDlss() {
+     return Settings::NvnSinkDlss() && Settings::ResolveNvnHle().hle;
+ }
+
++u32 RequestedFrameMultiplier() {
++    const char* mode = std::getenv("MONADO_NEXT_DLSSG_PROBE");
++    if (!Settings::ResolveNvnHle().hle || !mode || mode[0] < '2' || mode[0] > '4' ||
++        mode[1] != '\0') {
++        return 0;
++    }
++    return static_cast<u32>(mode[0] - '0');
++}
++
++bool HasSignedFrameGeneration(const std::filesystem::path& folder) {
++    for (const auto* plugin : {L"sl.dlss_g.dll", L"sl.reflex.dll", L"sl.pcl.dll"}) {
++        if (!IsStreamlineModule(folder / plugin)) {
++            LOG_WARNING(Render_Vulkan, "NVIDIA Frame Generation needs a signed {}", Common::FS::PathToUTF8String(folder / plugin));
++            return false;
++        }
++    }
++    return IsSignedByNvidia(folder / L"nvngx_dlssg.dll");
++}
++
+ /// What runs instead of DLSS when Streamline cannot start or attach: the game's own DLSS on the
+ /// emulated path (the NVIDIA DLSS setting, the text it always had), the NVN-HLE sink's fallback
+ /// stage when only the sink's DLSS started it.
+@@ -219,6 +253,8 @@ bool Load(State& state, const std::filesystem::path& path) {
+     }
+     Api& api = state.api;
+     const HMODULE m = state.module;
++    api.set_tag_for_frame = reinterpret_cast<PFun_slSetTagForFrame*>(
++        GetProcAddress(m, "slSetTagForFrame"));
+     if (Resolve(m, "slInit", api.init) && Resolve(m, "slShutdown", api.shutdown) &&
+         Resolve(m, "slIsFeatureSupported", api.is_feature_supported) &&
+         Resolve(m, "slGetFeatureRequirements", api.get_feature_requirements) &&
+@@ -312,8 +348,9 @@ bool Start() {
+     if (state.started) {
+         return true;
+     }
++    const u32 multiplier = RequestedFrameMultiplier();
+     if (Settings::values.upscaler.GetValue() != Settings::Upscaler::NvidiaDlss &&
+-        !NvnSinkWantsDlss()) {
++        !NvnSinkWantsDlss() && multiplier == 0) {
+         return false;
+     }
+     if (!state.module) {
+@@ -344,17 +381,40 @@ bool Start() {
+     // Streamline's plugins come from the loader's folder or the NVIDIA app's downloads (OTA); the
+     // DLSS model from the loader's folder, else the NVIDIA app's copy.
+     const wchar_t* plugin_paths[] = {state.plugin_dir.c_str(), state.model_dir.c_str()};
+-    const sl::Feature features[] = {sl::kFeatureDLSS};
++    const sl::Feature features[] = {sl::kFeatureDLSS, sl::kFeatureDLSS_G,
++                                   sl::kFeatureReflex, sl::kFeaturePCL};
++    if (multiplier) {
++        state.fg_instance = {
++            reinterpret_cast<PFN_vkCreateInstance>(GetProcAddress(state.module, "vkCreateInstance")),
++            reinterpret_cast<PFN_vkDestroyInstance>(GetProcAddress(state.module, "vkDestroyInstance")),
++            reinterpret_cast<PFN_vkCreateWin32SurfaceKHR>(GetProcAddress(state.module, "vkCreateWin32SurfaceKHR")),
++            reinterpret_cast<PFN_vkDestroySurfaceKHR>(GetProcAddress(state.module, "vkDestroySurfaceKHR")),
++        };
++    }
++    const auto& hooks = state.fg_instance;
++    state.requested_multiplier =
++        multiplier && hooks.create_instance && hooks.destroy_instance && hooks.create_surface &&
++                hooks.destroy_surface && state.api.set_tag_for_frame &&
++                HasSignedFrameGeneration(state.plugin_dir)
++            ? multiplier : 0;
+     sl::Preferences preferences{};
+     preferences.logLevel = LogLevel() >= 2 ? sl::LogLevel::eVerbose : sl::LogLevel::eDefault;
+     preferences.logMessageCallback = LogFromStreamline;
+     preferences.pathsToPlugins = plugin_paths;
+     preferences.numPathsToPlugins = state.model_dir.empty() ? 1 : 2;
+     preferences.flags = sl::PreferenceFlags::eDisableCLStateTracking |
+-                        sl::PreferenceFlags::eUseManualHooking | sl::PreferenceFlags::eAllowOTA |
+-                        sl::PreferenceFlags::eLoadDownloadedPlugins;
++                        sl::PreferenceFlags::eUseManualHooking;
++    if (!std::getenv("MONADO_NEXT_OFFLINE")) {
++        preferences.flags |= sl::PreferenceFlags::eAllowOTA |
++                             sl::PreferenceFlags::eLoadDownloadedPlugins;
++    } else {
++        LOG_INFO(Render_Vulkan, "Streamline offline: automatic plugin updates disabled");
++    }
++    if (state.requested_multiplier) {
++        preferences.flags |= sl::PreferenceFlags::eUseFrameBasedResourceTagging;
++    }
+     preferences.featuresToLoad = features;
+-    preferences.numFeaturesToLoad = 1;
++    preferences.numFeaturesToLoad = state.requested_multiplier ? std::size(features) : 1;
+     preferences.engine = sl::EngineType::eCustom;
+     preferences.engineVersion = "1.0";
+     preferences.projectId = PROJECT_ID;
+@@ -392,6 +452,21 @@ bool Start() {
+         device_extensions.end()) {
+         std::erase(state.device_extensions, VK_EXT_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
+     }
++    if (state.requested_multiplier) {
++        sl::FeatureRequirements fg{};
++        if (api.get_feature_requirements(sl::kFeatureDLSS_G, fg) == sl::Result::eOk &&
++            (fg.flags & sl::FeatureRequirementFlags::eVulkanSupported)) {
++            for (u32 i = 0; i < fg.vkNumInstanceExtensions; ++i) {
++                const char* extension = fg.vkInstanceExtensions[i];
++                if (std::ranges::find(state.instance_extensions, extension) ==
++                    state.instance_extensions.end()) {
++                    state.instance_extensions.emplace_back(extension);
++                }
++            }
++        } else {
++            state.requested_multiplier = 0;
++        }
++    }
+     sl::FeatureVersion version{};
+     api.get_feature_version(sl::kFeatureDLSS, version);
+     LOG_INFO(Render_Vulkan, "NVIDIA Streamline {} started from {} (DLSS {})",
+@@ -417,8 +492,85 @@ std::vector<std::string> DeviceExtensions() {
+     return state.started ? state.device_extensions : std::vector<std::string>{};
+ }
+
++const FrameGenerationInstanceHooks* FrameGenerationInstance() {
++    const State& state = GetState();
++    return state.started && state.requested_multiplier ? &state.fg_instance : nullptr;
++}
++
++std::optional<FrameGenerationDevice> ProbeFrameGenerationDevice(
++    vk::PhysicalDevice physical, u32 graphics_family, u32 present_family, u32 api_version,
++    const std::set<std::string, std::less<>>& supported_extensions) {
++    const State& state = GetState();
++    if (!state.started || !state.requested_multiplier) {
++        return std::nullopt;
++    }
++    if (api_version < VK_API_VERSION_1_3 || graphics_family != present_family) {
++        LOG_WARNING(Render_Vulkan, "DLSS Frame Generation probe needs Vulkan 1.3 and a shared graphics and present family");
++        return std::nullopt;
++    }
++    sl::AdapterInfo adapter{};
++    adapter.vkPhysicalDevice = physical;
++    const auto& api = state.api;
++    for (const sl::Feature feature : {sl::kFeatureDLSS_G, sl::kFeatureReflex, sl::kFeaturePCL}) {
++        if (const auto result = api.is_feature_supported(feature, adapter); result != sl::Result::eOk) {
++            LOG_WARNING(Render_Vulkan, "DLSS Frame Generation probe cannot use feature {} (result {})",
++                        feature, static_cast<int>(result));
++            return std::nullopt;
++        }
++    }
++    sl::FeatureRequirements required{};
++    if (api.get_feature_requirements(sl::kFeatureDLSS_G, required) != sl::Result::eOk) {
++        return std::nullopt;
++    }
++    FrameGenerationDevice plan{
++        .graphics_index = 1,
++        .graphics_count = required.vkNumGraphicsQueuesRequired,
++        .compute_index = 1 + required.vkNumGraphicsQueuesRequired,
++        .compute_count = required.vkNumComputeQueuesRequired,
++        .optical_count = required.vkNumOpticalFlowQueuesRequired,
++        .extensions = Names(required.vkNumDeviceExtensions, required.vkDeviceExtensions),
++    };
++    const auto known = [](u32 count, const char** names, auto supported) {
++        const auto wanted = Names(count, names);
++        return std::ranges::all_of(wanted, [&](const std::string& name) {
++            return std::ranges::find(supported, name) != supported.end();
++        });
++    };
++    if (!known(required.vkNumFeatures12, required.vkFeatures12,
++               std::array<std::string_view, 3>{"timelineSemaphore", "descriptorIndexing",
++                                               "bufferDeviceAddress"}) ||
++        !known(required.vkNumFeatures13, required.vkFeatures13,
++               std::array<std::string_view, 1>{"synchronization2"}) ||
++        !std::ranges::all_of(plan.extensions, [&](const auto& name) {
++            return supported_extensions.contains(name);
++        })) {
++        LOG_WARNING(Render_Vulkan, "DLSS Frame Generation probe has unavailable Vulkan device requirements");
++        return std::nullopt;
++    }
++    const auto families = physical.GetQueueFamilyProperties();
++    const auto& graphics = families.at(graphics_family);
++    if (!(graphics.queueFlags & VK_QUEUE_COMPUTE_BIT) ||
++        graphics.queueCount < plan.compute_index + plan.compute_count) {
++        LOG_WARNING(Render_Vulkan, "DLSS Frame Generation probe needs {} queues in the graphics family",
++                    plan.compute_index + plan.compute_count);
++        return std::nullopt;
++    }
++    const auto flow = std::ranges::find_if(families, [&](const auto& family) {
++        return !(family.queueFlags & VK_QUEUE_GRAPHICS_BIT) &&
++               (family.queueFlags & VK_QUEUE_OPTICAL_FLOW_BIT_NV) &&
++               family.queueCount >= plan.optical_count;
++    });
++    if (flow == families.end() || !plan.optical_count) {
++        LOG_WARNING(Render_Vulkan, "DLSS Frame Generation probe needs a native optical-flow queue");
++        return std::nullopt;
++    }
++    plan.optical_family = static_cast<u32>(std::distance(families.begin(), flow));
++    return plan;
++}
++
+ bool AttachDevice(VkInstance instance, VkPhysicalDevice physical, VkDevice device,
+-                  u32 graphics_family, vk::DeviceDispatch& dld) {
++                  u32 graphics_family, vk::DeviceDispatch& dld,
++                  const FrameGenerationDevice* frame_generation) {
+     State& state = GetState();
+     if (!WantsDevice()) {
+         return false;
+@@ -429,6 +581,12 @@ bool AttachDevice(VkInstance instance, VkPhysicalDevice physical, VkDevice devic
+     info.physicalDevice = physical;
+     info.computeQueueFamily = graphics_family;
+     info.graphicsQueueFamily = graphics_family;
++    if (frame_generation) {
++        info.graphicsQueueIndex = frame_generation->graphics_index;
++        info.computeQueueIndex = frame_generation->compute_index;
++        info.opticalFlowQueueFamily = frame_generation->optical_family;
++        info.useNativeOpticalFlowMode = true;
++    }
+     if (const sl::Result result = state.api.set_vulkan_info(info); result != sl::Result::eOk) {
+         LOG_ERROR(Render_Vulkan, "Streamline did not take the Vulkan device (result {})",
+                   static_cast<int>(result));
+@@ -470,6 +628,38 @@ bool AttachDevice(VkInstance instance, VkPhysicalDevice physical, VkDevice devic
+         LOG_INFO(Render_Vulkan, "NVIDIA Streamline: swapchain calls not hooked");
+     }
+     state.attached = true;
++    if (frame_generation) {
++        const auto resolve = [&](sl::Feature feature, const char* name, auto& pointer) {
++            void* address{};
++            if (state.api.get_feature_function(feature, name, address) != sl::Result::eOk ||
++                !address) {
++                LOG_WARNING(Render_Vulkan, "DLSS Frame Generation probe could not load {}", name);
++                return false;
++            }
++            pointer = reinterpret_cast<std::remove_reference_t<decltype(pointer)>>(address);
++            return true;
++        };
++        const sl::ViewportHandle viewport(0);
++        sl::DLSSGState limits{};
++        PFun_slReflexSetOptions* reflex_options{};
++        if (swapchain_hooks &&
++            resolve(sl::kFeatureDLSS_G, "slDLSSGGetState", state.fg_state) &&
++            resolve(sl::kFeatureDLSS_G, "slDLSSGSetOptions", state.fg_options) &&
++            resolve(sl::kFeatureReflex, "slReflexSetOptions", reflex_options) &&
++            resolve(sl::kFeatureReflex, "slReflexSleep", state.reflex_sleep) &&
++            resolve(sl::kFeaturePCL, "slPCLSetMarker", state.pcl_marker) &&
++            state.fg_state(viewport, limits, nullptr) == sl::Result::eOk) {
++            sl::ReflexOptions reflex{};
++            reflex.mode = sl::ReflexMode::eLowLatency;
++            if (state.requested_multiplier - 1 <= limits.numFramesToGenerateMax &&
++                reflex_options(reflex) == sl::Result::eOk) {
++                state.fg_limit = limits.numFramesToGenerateMax;
++                state.fg_min_dimension = limits.minWidthOrHeight;
++            }
++            LOG_INFO(Render_Vulkan, "DLSS Frame Generation probe requested {}x, adapter reports up to {}x, ready {}",
++                     state.requested_multiplier, limits.numFramesToGenerateMax + 1, state.fg_limit != 0);
++        }
++    }
+     LOG_INFO(Render_Vulkan, "NVIDIA DLSS is available through Streamline");
+     return true;
+ }
+@@ -479,6 +669,108 @@ bool IsDlssAvailable() {
+     return state.started && state.attached;
+ }
+
++bool FrameGenerationReady() {
++    const State& state = GetState();
++    return state.attached && state.fg_limit != 0;
++}
++
++std::optional<u32> FrameGenerationSceneToken(u64 present) {
++    const State& state = GetState();
++    if (FrameGenerationReady() && state.fg_scene_present == present) {
++        return state.fg_scene_token;
++    }
++    return std::nullopt;
++}
++
++bool TagFrameGenerationScene(vk::CommandBuffer cmd, u64 present, u32 frame_index,
++                             const sl::FrameToken& token, const sl::Constants& constants,
++                             std::span<const sl::ResourceTag> tags) {
++    State& state = GetState();
++    const sl::ViewportHandle viewport(0);
++    if (!FrameGenerationReady() || state.fg_scene_present == present) {
++        return false;
++    }
++    if (state.api.set_constants(constants, token, viewport) != sl::Result::eOk ||
++        state.api.set_tag_for_frame(token, viewport, tags.data(), static_cast<u32>(tags.size()),
++                                    reinterpret_cast<sl::CommandBuffer*>(*cmd)) != sl::Result::eOk) {
++        return false;
++    }
++    state.fg_scene_present = present;
++    state.fg_scene_token = frame_index;
++    // The NVN replay is the first point where this game frame's rendering is known.
++    static_cast<void>(state.reflex_sleep(token));
++    for (const auto marker : {sl::PCLMarker::eSimulationStart, sl::PCLMarker::eSimulationEnd,
++                              sl::PCLMarker::eRenderSubmitStart}) {
++        static_cast<void>(state.pcl_marker(marker, token));
++    }
++    return true;
++}
++
++bool TagFrameGenerationHudless(vk::CommandBuffer cmd, u32 frame_index,
++                               const sl::ResourceTag& hudless) {
++    State& state = GetState();
++    sl::FrameToken* token{};
++    return FrameGenerationReady() &&
++           state.api.get_new_frame_token(token, &frame_index) == sl::Result::eOk && token &&
++           state.api.set_tag_for_frame(*token, sl::ViewportHandle(0), &hudless, 1,
++                                       reinterpret_cast<sl::CommandBuffer*>(*cmd)) == sl::Result::eOk;
++}
++
++void FrameGenerationBeforePresent(std::optional<u32> index, VkExtent2D extent) {
++    if (!FrameGenerationReady()) {
++        return;
++    }
++    State& state = GetState();
++    sl::FrameToken* token{};
++    const bool on = index && std::min(extent.width, extent.height) >= state.fg_min_dimension &&
++                    state.api.get_new_frame_token(token, &*index) == sl::Result::eOk && token;
++    if (on != state.fg_on) {
++        sl::DLSSGOptions options{};
++        options.mode = on ? sl::DLSSGMode::eOn : sl::DLSSGMode::eOff;
++        options.flags = sl::DLSSGFlags::eRetainResourcesWhenOff |
++                        sl::DLSSGFlags::eEnableFullscreenMenuDetection;
++        if (const char* view = std::getenv("EDEN_NVN_FG_SHOW");
++            view && std::string_view{view} == "generated") {
++            options.flags |= sl::DLSSGFlags::eShowOnlyInterpolatedFrame;
++        }
++        options.numFramesToGenerate = state.requested_multiplier - 1;
++        const auto result = state.fg_options(sl::ViewportHandle(0), options);
++        if (result != sl::Result::eOk) {
++            LOG_ERROR(Render_Vulkan, "DLSS Frame Generation probe mode change failed ({})",
++                      static_cast<int>(result));
++            return;
++        }
++        state.fg_on = on;
++        LOG_INFO(Render_Vulkan, "DLSS Frame Generation probe {}", on ? "started" : "paused");
++    }
++    if (on) {
++        for (const auto marker : {sl::PCLMarker::eRenderSubmitEnd, sl::PCLMarker::ePresentStart}) {
++            static_cast<void>(state.pcl_marker(marker, *token));
++        }
++    }
++}
++
++void FrameGenerationAfterPresent(std::optional<u32> index) {
++    State& state = GetState();
++    if (!FrameGenerationReady() || !state.fg_on || !index) {
++        return;
++    }
++    sl::FrameToken* token{};
++    if (state.api.get_new_frame_token(token, &*index) == sl::Result::eOk && token) {
++        static_cast<void>(state.pcl_marker(sl::PCLMarker::ePresentEnd, *token));
++    }
++    sl::DLSSGState measurement{};
++    if (state.fg_state(sl::ViewportHandle(0), measurement, nullptr) == sl::Result::eOk) {
++        state.fg_shown += measurement.numFramesActuallyPresented;
++        if (++state.fg_presents == 300) {
++            LOG_INFO(Render_Vulkan, "DLSS Frame Generation probe: {} game presents, {} output presents, SDK status {:#x}",
++                     state.fg_presents, state.fg_shown, static_cast<u32>(measurement.status));
++            state.fg_presents = 0;
++            state.fg_shown = 0;
++        }
++    }
++}
++
+ void Stop() {
+     State& state = GetState();
+     if (!state.started) {
+@@ -487,6 +779,12 @@ void Stop() {
+     const sl::Result result = state.api.shutdown();
+     state.started = false;
+     state.attached = false;
++    state.requested_multiplier = 0;
++    state.fg_limit = 0;
++    state.fg_on = false;
++    state.fg_scene_present = ~u64{0};
++    state.fg_presents = 0;
++    state.fg_shown = 0;
+     LOG_INFO(Render_Vulkan, "NVIDIA Streamline stopped (result {})", static_cast<int>(result));
+ }
+
+diff --git a/src/video_core/vulkan_common/streamline.h b/src/video_core/vulkan_common/streamline.h
+index 47e55f7..5ada1ad 100644
+--- a/src/video_core/vulkan_common/streamline.h
++++ b/src/video_core/vulkan_common/streamline.h
+@@ -8,6 +8,8 @@
+ #pragma once
+
+ #include <filesystem>
++#include <optional>
++#include <set>
+ #include <string>
+ #include <vector>
+
+@@ -49,14 +51,46 @@ bool Start();
+ [[nodiscard]] std::vector<std::string> InstanceExtensions();
+ [[nodiscard]] std::vector<std::string> DeviceExtensions();
+
++/// Streamline records the Win32 surface's HWND before the device and swapchain are created.
++struct FrameGenerationInstanceHooks {
++    PFN_vkCreateInstance create_instance{};
++    PFN_vkDestroyInstance destroy_instance{};
++    PFN_vkCreateWin32SurfaceKHR create_surface{};
++    PFN_vkDestroySurfaceKHR destroy_surface{};
++};
++[[nodiscard]] const FrameGenerationInstanceHooks* FrameGenerationInstance();
++
++struct FrameGenerationDevice {
++    u32 graphics_index{};
++    u32 graphics_count{};
++    u32 compute_index{};
++    u32 compute_count{};
++    u32 optical_family{};
++    u32 optical_count{};
++    std::vector<std::string> extensions;
++};
++
++/// Prefer graphics/compute queues in the primary family and reserve a native optical-flow queue.
++/// When unavailable, leave the ordinary graphics and Super Resolution device setup in place.
++[[nodiscard]] std::optional<FrameGenerationDevice> ProbeFrameGenerationDevice(
++    vk::PhysicalDevice physical, u32 graphics_family, u32 present_family, u32 api_version,
++    const std::set<std::string, std::less<>>& supported_extensions);
++
+ /// Hands the renderer's device to Streamline and routes the swapchain calls through it, as
+ /// Streamline's manual hooking needs. Stops Streamline and returns false when DLSS can't run.
+ bool AttachDevice(VkInstance instance, VkPhysicalDevice physical, VkDevice device,
+-                  u32 graphics_family, vk::DeviceDispatch& dld);
++                  u32 graphics_family, vk::DeviceDispatch& dld,
++                  const FrameGenerationDevice* frame_generation);
+
+ /// Whether DLSS can run on the attached device.
+ [[nodiscard]] bool IsDlssAvailable();
+
++/// Experimental presentation path, only enabled by MONADO_NEXT_DLSSG_PROBE.
++[[nodiscard]] bool FrameGenerationReady();
++[[nodiscard]] std::optional<u32> FrameGenerationSceneToken(u64 present);
++void FrameGenerationBeforePresent(std::optional<u32> token, VkExtent2D extent);
++void FrameGenerationAfterPresent(std::optional<u32> token);
++
+ /// Shuts Streamline down; call before the device is destroyed.
+ void Stop();
+
+diff --git a/src/video_core/vulkan_common/streamline_api.h b/src/video_core/vulkan_common/streamline_api.h
+index 0a82c1d..4aae185 100644
+--- a/src/video_core/vulkan_common/streamline_api.h
++++ b/src/video_core/vulkan_common/streamline_api.h
+@@ -28,9 +28,16 @@ struct Api {
+     PFun_slEvaluateFeature* evaluate_feature{};
+     PFun_slFreeResources* free_resources{};
+     PFun_slSetVulkanInfo* set_vulkan_info{};
++    PFun_slSetTagForFrame* set_tag_for_frame{};
+ };
+
+ /// The loaded functions; only valid while IsDlssAvailable().
+ [[nodiscard]] const Api& GetApi();
+
++bool TagFrameGenerationScene(vk::CommandBuffer cmd, u64 present, u32 frame_index,
++                             const sl::FrameToken& token, const sl::Constants& constants,
++                             std::span<const sl::ResourceTag> tags);
++bool TagFrameGenerationHudless(vk::CommandBuffer cmd, u32 frame_index,
++                               const sl::ResourceTag& hudless);
++
+ } // namespace Vulkan::Streamline
+diff --git a/src/video_core/vulkan_common/vulkan_device.cpp b/src/video_core/vulkan_common/vulkan_device.cpp
+index d27e9d8..b95cb36 100644
+--- a/src/video_core/vulkan_common/vulkan_device.cpp
++++ b/src/video_core/vulkan_common/vulkan_device.cpp
+@@ -767,7 +767,64 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR
+                                VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
+     }
+
+-    logical = vk::Device::Create(physical, queue_cis, ExtensionListForVulkan(loaded_extensions), first_next, dld);
++#ifdef EGLANTINE_STREAMLINE
++    auto frame_generation = streamline_extensions
++        ? Streamline::ProbeFrameGenerationDevice(physical, graphics_family, present_family,
++                                                  instance_version, supported_extensions)
++        : std::nullopt;
++    if (frame_generation) {
++        VkPhysicalDeviceOpticalFlowFeaturesNV optical{
++            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPTICAL_FLOW_FEATURES_NV,
++        };
++        VkPhysicalDeviceFeatures2 flow_query{
++            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
++            .pNext = &optical,
++        };
++        physical.GetFeatures2(flow_query);
++        if (!optical.opticalFlow || !features.synchronization2.synchronization2 ||
++            !features.timeline_semaphore.timelineSemaphore ||
++            !features.buffer_device_address.bufferDeviceAddress ||
++            !features.descriptor_indexing.runtimeDescriptorArray) {
++            LOG_WARNING(Render_Vulkan, "DLSS Frame Generation probe has unavailable Vulkan features");
++            frame_generation.reset();
++        } else {
++            auto queues = queue_cis;
++            const std::vector<float> host_priorities(
++                frame_generation->compute_index + frame_generation->compute_count, 1.0f);
++            const std::vector<float> optical_priorities(frame_generation->optical_count, 1.0f);
++            for (auto& queue : queues) {
++                if (queue.queueFamilyIndex == graphics_family) {
++                    queue.queueCount = static_cast<u32>(host_priorities.size());
++                    queue.pQueuePriorities = host_priorities.data();
++                }
++            }
++            queues.push_back(VkDeviceQueueCreateInfo{
++                .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
++                .queueFamilyIndex = frame_generation->optical_family,
++                .queueCount = static_cast<u32>(optical_priorities.size()),
++                .pQueuePriorities = optical_priorities.data(),
++            });
++            auto extensions_with_fg = loaded_extensions;
++            extensions_with_fg.insert(frame_generation->extensions.begin(),
++                                      frame_generation->extensions.end());
++            optical.pNext = features2.pNext;
++            features2.pNext = &optical;
++            try {
++                logical = vk::Device::Create(physical, queues,
++                    ExtensionListForVulkan(extensions_with_fg), first_next, dld);
++                loaded_extensions = std::move(extensions_with_fg);
++            } catch (const vk::Exception& error) {
++                LOG_WARNING(Render_Vulkan, "DLSS Frame Generation probe device failed: {}", error.what());
++                frame_generation.reset();
++            }
++            features2.pNext = optical.pNext;
++        }
++    }
++#endif
++    if (!logical) {
++        logical = vk::Device::Create(physical, queue_cis, ExtensionListForVulkan(loaded_extensions),
++                                     first_next, dld);
++    }
+
+     graphics_queue = logical.GetQueue(graphics_family);
+     present_queue = logical.GetQueue(present_family);
+@@ -775,7 +832,8 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR
+ #ifdef EGLANTINE_STREAMLINE
+     if (streamline_extensions) {
+         streamline_attached =
+-            Streamline::AttachDevice(instance, physical, *logical, graphics_family, dld);
++            Streamline::AttachDevice(instance, physical, *logical, graphics_family, dld,
++                                     frame_generation ? &*frame_generation : nullptr);
+     } else if (Streamline::WantsDevice()) {
+         Streamline::Stop();
+     }
+diff --git a/src/video_core/vulkan_common/vulkan_instance.cpp b/src/video_core/vulkan_common/vulkan_instance.cpp
+index 4f75694..78dd007 100644
+--- a/src/video_core/vulkan_common/vulkan_instance.cpp
++++ b/src/video_core/vulkan_common/vulkan_instance.cpp
+@@ -171,6 +171,12 @@ vk::Instance CreateInstance(const Common::DynamicLibrary& library, vk::InstanceD
+                   VK_VERSION_MAJOR(required_version), VK_VERSION_MINOR(required_version));
+         throw vk::Exception(VK_ERROR_INCOMPATIBLE_DRIVER);
+     }
++#ifdef EGLANTINE_STREAMLINE
++    const auto* fg_hooks = Streamline::FrameGenerationInstance();
++    if (fg_hooks) {
++        dld.vkCreateInstance = fg_hooks->create_instance;
++    }
++#endif
+     vk::Instance instance =
+         std::async([&] {
+             return vk::Instance::Create(available_version, layers, extensions, dld);
+@@ -179,6 +185,12 @@ vk::Instance CreateInstance(const Common::DynamicLibrary& library, vk::InstanceD
+         LOG_ERROR(Render_Vulkan, "Failed to load Vulkan instance function pointers");
+         throw vk::Exception(VK_ERROR_INITIALIZATION_FAILED);
+     }
++#ifdef EGLANTINE_STREAMLINE
++    if (fg_hooks) {
++        dld.vkDestroyInstance = fg_hooks->destroy_instance;
++        dld.vkDestroySurfaceKHR = fg_hooks->destroy_surface;
++    }
++#endif
+     return instance;
+ }
+
+diff --git a/src/video_core/vulkan_common/vulkan_surface.cpp b/src/video_core/vulkan_common/vulkan_surface.cpp
+index 4de0a55..579df59 100644
+--- a/src/video_core/vulkan_common/vulkan_surface.cpp
++++ b/src/video_core/vulkan_common/vulkan_surface.cpp
+@@ -8,6 +8,9 @@
+ #include "core/frontend/emu_window.h"
+ #include "video_core/vulkan_common/vulkan_surface.h"
+ #include "video_core/vulkan_common/vulkan_wrapper.h"
++#ifdef EGLANTINE_STREAMLINE
++#include "video_core/vulkan_common/streamline.h"
++#endif
+
+ namespace Vulkan {
+
+@@ -20,10 +23,16 @@ vk::SurfaceKHR CreateSurface(
+ #ifdef _WIN32
+     if (window_info.type == Core::Frontend::WindowSystemType::Windows) {
+         const HWND hWnd = static_cast<HWND>(window_info.render_surface);
++        const HINSTANCE module = reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(hWnd, GWLP_HINSTANCE));
+         const VkWin32SurfaceCreateInfoKHR win32_ci{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR,
+-                                                   nullptr, 0, nullptr, hWnd};
+-        const auto vkCreateWin32SurfaceKHR = reinterpret_cast<PFN_vkCreateWin32SurfaceKHR>(
++                                                   nullptr, 0, module, hWnd};
++        auto vkCreateWin32SurfaceKHR = reinterpret_cast<PFN_vkCreateWin32SurfaceKHR>(
+             dld.vkGetInstanceProcAddr(*instance, "vkCreateWin32SurfaceKHR"));
++#ifdef EGLANTINE_STREAMLINE
++        if (const auto* fg_hooks = Streamline::FrameGenerationInstance()) {
++            vkCreateWin32SurfaceKHR = fg_hooks->create_surface;
++        }
++#endif
+         if (!vkCreateWin32SurfaceKHR ||
+             vkCreateWin32SurfaceKHR(*instance, &win32_ci, nullptr, &unsafe_surface) != VK_SUCCESS) {
+             LOG_ERROR(Render_Vulkan, "Failed to initialize Win32 surface");
